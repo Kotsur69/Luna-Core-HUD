@@ -37,6 +37,7 @@ const RESERVE_INPUTS = [['fiveHour', 'accounts.reserve.fiveHour'], ['weekly', 'a
 const clock = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
 function statusText(a) {
+  if (a.authFailed) return t('accounts.authFailed');
   if (a.limitedUntil && a.reserveHit) return t('accounts.reserveHit', { at: clock(a.limitedUntil) });
   if (a.limitedUntil) return t('accounts.limitedUntil', { at: clock(a.limitedUntil) });
   return t(a.active ? 'accounts.active' : 'accounts.ready');
@@ -245,7 +246,7 @@ function renderRow(a, index) {
   const li = document.createElement('li');
   li.className = 'claude-account';
   const dot = document.createElement('span');
-  const dotState = a.limitedUntil ? 'fail' : a.active ? 'ok' : 'unknown';
+  const dotState = a.limitedUntil || a.authFailed ? 'fail' : a.active ? 'ok' : 'unknown';
   dot.className = `diag-item__dot diag-item__dot--${dotState}`;
   li.append(dot, identityCell(a, index));
   const caps = reserveInputs(a);
@@ -265,7 +266,7 @@ function identityCell(a, index) {
   name.className = 'claude-account__name';
   name.textContent = `${index + 1}. ${a.label}`;
   const status = document.createElement('span');
-  status.className = a.limitedUntil ? 'claude-account__status is-fail' : 'claude-account__status';
+  status.className = a.limitedUntil || a.authFailed ? 'claude-account__status is-fail' : 'claude-account__status';
   status.textContent = statusText(a);
   head.append(name, status);
   cell.append(head);
@@ -286,7 +287,8 @@ function actionsCell(a, index) {
   cell.className = 'claude-account__actions';
   if (index > 0) cell.append(button('accounts.moveUp', () => act(window.lunacore.moveClaudeAccountUp, a.id), 'accounts.moveUpHint'));
   // A reached reserve ends with the window's reset or a higher cap, not here.
-  if (a.limitedUntil && !a.reserveHit) cell.append(button('accounts.clearLimit', () => act(window.lunacore.clearClaudeAccountLimit, a.id)));
+  if (a.authFailed) cell.append(button('accounts.clearAuthFailed', () => act(window.lunacore.clearClaudeAccountLimit, a.id)));
+  else if (a.limitedUntil && !a.reserveHit) cell.append(button('accounts.clearLimit', () => act(window.lunacore.clearClaudeAccountLimit, a.id)));
   cell.append(...usageButtons(a));
   if (typeof window.lunacore.renameClaudeAccount === 'function') {
     cell.append(button('accounts.edit', () => {

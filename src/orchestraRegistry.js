@@ -304,7 +304,8 @@ function createOrchestraRegistry(deps) {
    * @returns {{out:boolean, until:number|null}}
    */
   function allAccountsOut(resetsAt) {
-    const list = readAccounts();
+    // An account whose token was rejected (401) is never free: new work skips it.
+    const list = readAccounts().filter((a) => !a.authFailed);
     if (!list.length) return { out: true, until: isTime(resetsAt) ? resetsAt : null };
     const t = now();
     const untils = list.map((a) => Math.max(limitOf(a.id), isTime(a.limitedUntil) ? a.limitedUntil : 0));

@@ -23,6 +23,7 @@ const { loadRates, rateFor, estimateCost } = require('./rates');
 const { fileStatFromEntry, estimateTokens } = require('./filestat');
 // A short sanitized `detail` on tool start events (shell summary, agent type, search pattern).
 const { claudeToolDetail, errorPrefix } = require('./tooldetail');
+const { isAuthFailure } = require('./claudeauthfail');
 
 // ---- 1. Tool detection from stdout -----------------------------------------
 
@@ -821,6 +822,30 @@ function usageLimitFrom(text, now = Date.now(), since = null) {
 }
 
 /**
+ * True when this fragment holds a rejected-token entry (401 "OAuth access
+ * token is invalid"): written like a drop, but "continue" cannot fix it - see
+ * src/claudeauthfail.js. `since` works as in usageLimitFrom().
+ * @param {string} text fragment of the JSONL file (whole lines)
+ * @param {number|null} [since] epoch ms
+ * @returns {boolean}
+ */
+function authFailureFrom(text, since = null) {
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line || (!line.includes('isApiErrorMessage') && !line.includes('<synthetic>'))) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (!isApiErrorEntry(obj)) continue;
+      if (Number.isFinite(since) && !(Date.parse(obj.timestamp) >= since)) continue;
+      if (isAuthFailure(obj, entryText(obj))) return true;
+    } catch {
+      /* incomplete line - skip */
+    }
+  }
+  return false;
+}
+
+/**
  * True if this fragment contains the synthetic entry the CLI writes when a
  * request dies mid-flight (isApiErrorEntry above).
  *
@@ -1038,6 +1063,8 @@ class TranscriptWatcher {
     // already listens for.
     this.onApiError = typeof opts.onApiError === 'function' ? opts.onApiError : null;
     this.onUsageLimit = typeof opts.onUsageLimit === 'function' ? opts.onUsageLimit : null;
+    // A rejected token (401): not a drop, so never onApiError's "continue".
+    this.onAuthFailure = typeof opts.onAuthFailure === 'function' ? opts.onAuthFailure : null;
     // Optional: called whenever hasUserPromptStart() fires on newly appended
     // lines - a genuine new turn began, ours or Mati's own typing. autoproceed.js
     // uses this as proof the injected "continue" was consumed, independent of
@@ -1185,12 +1212,19 @@ class TranscriptWatcher {
         // the fallback for an entry with no parseable timestamp.
         // A usage-limit wall is written as an API error too, but must not be
         // treated as a drop - see usageLimitFrom().
-        const limit = hasApiError(complete) ? usageLimitFrom(complete) : null;
+        const errored = hasApiError(complete);
+        const limit = errored ? usageLimitFrom(complete) : null;
         if (limit && this.onUsageLimit) {
           this.onUsageLimit(limit);
-        } else if (this.onApiError && hasApiError(complete)) {
+        } else if (errored && authFailureFrom(complete)) {
+          // Even with no listener: a rejected token must never arm "continue".
+          if (this.onAuthFailure) this.onAuthFailure();
+        } else if (this.onApiError && errored) {
           this.onApiError({ at: apiErrorAt(complete) ?? Date.now() });
         }
+      } else if (this.onAuthFailure && this.startedAt > 0 && authFailureFrom(complete, this.startedAt)) {
+        // A token rejected on the very first turn (same reason as the limit below).
+        this.onAuthFailure();
       } else if (this.onUsageLimit && this.startedAt > 0 && hasApiError(complete)) {
         // A limit on the very first turn: the CLI writes the brief and the
         // limit banner within a second, so the watcher's first read of a
@@ -1395,6 +1429,7 @@ module.exports = {
   hasApiError,
   apiErrorAt,
   usageLimitFrom,
+  authFailureFrom,
   parseResetAt,
   hasCompletedTurn,
   hasUserPromptStart,

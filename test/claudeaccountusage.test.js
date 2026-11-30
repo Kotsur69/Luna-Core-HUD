@@ -489,7 +489,7 @@ test('sanitize keeps a good usageDir and drops a bad one without dropping the ac
     ['b', null, null],
     ['c', path.join(HOME, '.claude-usage-c'), null],
   ]);
-  assert.deepEqual(sanitize('garbage', HOME), { accounts: [], limits: {} });
+  assert.deepEqual(sanitize('garbage', HOME), { accounts: [], limits: {}, authFailed: {} });
 });
 
 const fakeStorage = () => ({

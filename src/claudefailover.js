@@ -79,7 +79,71 @@ function createTabFailover(deps) {
     return true;
   }
 
-  return { failoverTab };
+  /**
+   * The server rejected the tab's account token (401). The account is marked
+   * dead (claudeaccounts markAuthFailed) and the tab resumes on the next
+   * account, or on the default /login when none is left. A tab with no
+   * account, its own backend, or the same account failing again within the
+   * gap gets only a notice - restarting it would loop on the same token.
+   * @param {object} session
+   * @returns {boolean} the tab was restarted
+   */
+  function authFailoverTab(session) {
+    if (session.readOnly || session.ownBackend || !session.transcriptId) return false;
+    const from = session.accountId || null;
+    if (!from) {
+      sendNotice(session, authNotice(null, null, lang()));
+      return false;
+    }
+    const t = now();
+    const repeat = session.lastAuthFailFrom === from && t - (session.lastAuthFailAt || 0) < TAB_FAILOVER_MIN_GAP_MS;
+    const profile = deps.getProfile(session.profileId);
+    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
+    const res = deps.accounts.markAuthFailed(from);
+    if (repeat || !res.from || !deps.withAccountResume(base, session.transcriptId, session.launchTask || null)) {
+      sendNotice(session, authNotice(res.from && res.from.label, null, lang()));
+      return false;
+    }
+    session.lastAuthFailAt = t;
+    session.lastAuthFailFrom = from;
+    session.resumeId = session.transcriptId;
+    const text = authNotice(res.from.label, res.next ? res.next.label : '', lang());
+    // Deferred for the same reason as failoverTab's restart.
+    defer(() => {
+      if (!isCurrent(session)) return;
+      deps.restartSession(session);
+      sendNotice(session, text);
+    });
+    return true;
+  }
+
+  function sendNotice(session, data) {
+    deps.send('pty:data', { sessionId: session.id, data });
+  }
+
+  return { failoverTab, authFailoverTab };
 }
 
-module.exports = { createTabFailover, accountSwitchNotice, TAB_FAILOVER_MIN_GAP_MS };
+/**
+ * The terminal line for a rejected token. `to`: null = nothing switched
+ * (Mati has to act), '' = continuing on the default /login, else the label.
+ */
+function authNotice(from, to, lang) {
+  const pl = lang === 'pl';
+  const who = from || (pl ? 'domyslne logowanie' : 'the default login');
+  const fix = pl
+    ? 'Dodaj nowy token w Ustawienia -> Konta Claude (claude setup-token).'
+    : 'Add a fresh token in Settings -> Claude accounts (claude setup-token).';
+  const action = from ? fix : (pl ? 'Uruchom /login.' : 'Run /login.');
+  const dest = to || (pl ? 'domyslnym logowaniu' : 'the default login');
+  const text = to === null
+    ? (pl
+      ? `[LunaCore] Token konta ${who} odrzucony (401). Auto-kontynuacja wstrzymana. ${action}`
+      : `[LunaCore] Token for ${who} was rejected (401). Auto-continue stopped. ${action}`)
+    : (pl
+      ? `[LunaCore] Token konta ${who} odrzucony (401). Kontynuuje na ${dest}. ${fix}`
+      : `[LunaCore] Token for ${who} was rejected (401). Continuing on ${dest}. ${fix}`);
+  return `\x1b[2;33m${text}\x1b[0m\r\n`;
+}
+
+module.exports = { createTabFailover, accountSwitchNotice, authNotice, TAB_FAILOVER_MIN_GAP_MS };

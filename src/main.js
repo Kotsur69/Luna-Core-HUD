@@ -457,7 +457,7 @@ const accountUsage = createAccountUsage({
 // A tab on a usage limit moves to the next free account (src/claudefailover.js).
 // Every dep is read lazily: profiles, sessions and restartSession are set up
 // further down, before any tab can hit a limit.
-const { failoverTab } = createTabFailover({
+const { failoverTab, authFailoverTab } = createTabFailover({
   accounts: claudeAccounts,
   getProfile: (profileId) => getProfile(profiles, profileId),
   withAccountResume,
@@ -2291,6 +2291,12 @@ function spawnInto(session, profile, launch = null) {
       // parsed reset time so God Mode waits it out instead of stalling.
       onUsageLimit: ({ resetsAt } = {}) => {
         handleAccountLimit(session, Number.isFinite(resetsAt) ? resetsAt : null);
+      },
+      // A rejected token (401): the account is marked dead and the tab moves
+      // on (src/claudefailover.js). Never a drop - "continue" cannot fix it.
+      onAuthFailure: () => {
+        console.warn(`[accounts] tab ${session.id}: token rejected (401) on ${session.accountId || 'the default login'}`);
+        authFailoverTab(session);
       },
       // Same channel/shape as onApiError above - autoproceed.js's proof that an
       // armed "continue" (or Mati's own typing) was actually consumed, so a

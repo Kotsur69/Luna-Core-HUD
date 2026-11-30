@@ -214,13 +214,21 @@ function sanitize(data, home = os.homedir()) {
     .filter((a) => a && typeof a.id === 'string' && ID_RE.test(a.id) && isValidToken(a.token))
     .map((a) => cleanAccount(a, home))
     .slice(0, MAX_ACCOUNTS);
-  const rawLimits = raw.limits && typeof raw.limits === 'object' && !Array.isArray(raw.limits) ? raw.limits : {};
-  const limits = {};
-  for (const a of accounts) {
-    if (Number.isFinite(rawLimits[a.id])) limits[a.id] = rawLimits[a.id];
-  }
-  return { accounts, limits };
+  return { accounts, limits: byAccount(raw.limits, accounts), authFailed: byAccount(raw.authFailed, accounts) };
 }
+
+/** `map` (id -> epoch ms) kept only for known accounts with a finite time. */
+function byAccount(map, accounts) {
+  const src = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  const out = {};
+  for (const a of accounts) {
+    if (Number.isFinite(src[a.id])) out[a.id] = src[a.id];
+  }
+  return out;
+}
+
+/** Accounts whose token the server has not rejected (401). */
+const usableAccounts = (accounts, authFailed) => accounts.filter((a) => !Number.isFinite((authFailed || {})[a.id]));
 
 /**
  * `limits` plus cooldowns known elsewhere (`extra`): for each account the
@@ -250,8 +258,11 @@ function createClaudeAccounts(deps) {
   const now = deps.now || Date.now;
   const homeDir = deps.homeDir || os.homedir;
   const log = deps.log || (() => {});
-  let state = { accounts: [], limits: {} };
+  let state = { accounts: [], limits: {}, authFailed: {} };
   let loadedMtime = null;
+
+  /** The account new work runs on, among those whose token still works. */
+  const pick = (limits, t) => pickActive(usableAccounts(state.accounts, state.authFailed), limits, t);
 
   // The last extra-limits failure logged: a broken source is read on every
   // pick, so the same error is logged once, not once per pick.
@@ -343,7 +354,7 @@ function createClaudeAccounts(deps) {
       mtime = fs.statSync(file).mtimeMs;
     } catch (err) {
       if (err && err.code === 'ENOENT') {
-        state = { accounts: [], limits: {} };
+        state = { accounts: [], limits: {}, authFailed: {} };
         loadedMtime = null;
         if (wasPrimed && JSON.stringify(state) !== before) notifyChange();
       } else {
@@ -375,10 +386,13 @@ function createClaudeAccounts(deps) {
   }
 
   /** @returns {boolean} written */
-  function persist(next) {
+  function persist(update) {
     const file = deps.file();
     const s = storage();
     if (!file || !s) return false;
+    // Callers pass accounts + limits; the rejected-token marks ride along
+    // (only for accounts that still exist).
+    const next = { ...update, authFailed: byAccount(update.authFailed || state.authFailed, update.accounts) };
     try {
       const enc = s.encryptString(JSON.stringify(next)).toString('base64');
       const tmp = file.replace(/(\.local)?\.json$/, '.tmp.local.json');
@@ -400,7 +414,7 @@ function createClaudeAccounts(deps) {
 
   function active() {
     refresh();
-    return pickActive(state.accounts, effectiveLimits(), now());
+    return pick(effectiveLimits(), now());
   }
 
   /** Public view - never carries a token. */
@@ -409,13 +423,15 @@ function createClaudeAccounts(deps) {
     const t = now();
     const reserved = reserveCooldowns();
     const limits = mergeLimits(withExtra(state.limits), reserved);
-    const current = pickActive(state.accounts, limits, t);
+    const current = pick(limits, t);
     return {
       encryption: Boolean(storage()),
       accounts: state.accounts.map((a) => ({
         id: a.id,
         label: a.label,
         active: Boolean(current && current.id === a.id),
+        // The server rejected the token (401): skipped until re-added or cleared.
+        authFailed: Number.isFinite(state.authFailed[a.id]),
         limitedUntil: Number.isFinite(limits[a.id]) && limits[a.id] > t ? limits[a.id] : null,
         // The cap, not a longer real limit, holds it back: clearing the limit can't help.
         reserveHit: reserved[a.id] > t && reserved[a.id] >= limits[a.id],
@@ -511,13 +527,40 @@ function createClaudeAccounts(deps) {
     return save({ accounts, limits: state.limits });
   }
 
-  /** Ends a cooldown (Mati knows the limit is back, or the meter saw it reset). */
+  /**
+   * Ends a cooldown (Mati knows the limit is back, or the meter saw it reset).
+   * Also lifts a rejected-token mark: Mati says the account works again.
+   */
   function clearLimit(id) {
     refresh();
     if (deps.onLimitCleared && state.accounts.some((a) => a.id === id)) deps.onLimitCleared(id);
-    if (!Number.isFinite(state.limits[id])) return { ok: true };
+    const failed = Number.isFinite(state.authFailed[id]);
+    if (!Number.isFinite(state.limits[id]) && !failed) return { ok: true };
     const { [id]: _gone, ...limits } = state.limits;
-    return save({ accounts: state.accounts, limits });
+    const { [id]: _bad, ...authFailed } = state.authFailed;
+    return save({ accounts: state.accounts, limits, authFailed });
+  }
+
+  /**
+   * The server rejected account `id`'s token (401 "OAuth access token is
+   * invalid": revoked or expired). Unlike a limit this never ends by itself,
+   * so the account is skipped until Mati adds a fresh token or clears it.
+   * `next` is where new work goes now; null means the default /login.
+   * @param {string|null} id
+   * @returns {{from: {id:string,label:string}|null, next: {id:string,label:string}|null}}
+   */
+  function markAuthFailed(id) {
+    refresh();
+    const from = state.accounts.find((a) => a.id === id) || null;
+    if (!from) return { from: null, next: null };
+    const authFailed = { ...state.authFailed, [id]: now() };
+    // Kept in memory even if the write fails, so this process still moves on.
+    if (!persist({ accounts: state.accounts, limits: state.limits, authFailed })) {
+      state = { ...state, authFailed };
+    }
+    const next = pick(effectiveLimits(), now());
+    log(`claude accounts: "${from.label}" token rejected (401) - moving to ${next ? `"${next.label}"` : 'the default login'}`);
+    return { from: { id: from.id, label: from.label }, next: next ? { id: next.id, label: next.label } : null };
   }
 
   /**
@@ -537,9 +580,9 @@ function createClaudeAccounts(deps) {
     const prev = Number.isFinite(state.limits[id]) ? state.limits[id] : 0;
     const limits = pruneLimits({ ...state.limits, [id]: Math.max(prev, until) }, state.accounts, t);
     // Kept in memory even if the write fails, so this process still moves on.
-    if (!persist({ accounts: state.accounts, limits })) state = { accounts: state.accounts, limits };
+    if (!persist({ accounts: state.accounts, limits })) state = { ...state, limits };
     const known = effectiveLimits(limits);
-    const next = pickActive(state.accounts, known, t);
+    const next = pick(known, t);
     const usable = Boolean(next) && next.id !== id && !(known[next.id] > t);
     log(usable
       ? `claude accounts: "${from.label}" hit its limit - switching to "${next.label}"`
@@ -567,7 +610,7 @@ function createClaudeAccounts(deps) {
     refresh();
     const t = now();
     const limits = effectiveLimits();
-    const a = pickActive(state.accounts, limits, t);
+    const a = pick(limits, t);
     return a && !(limits[a.id] > t) ? { id: a.id, label: a.label } : null;
   }
 
@@ -584,7 +627,7 @@ function createClaudeAccounts(deps) {
    */
   function usageTargets() {
     refresh();
-    const current = pickActive(state.accounts, effectiveLimits(), now());
+    const current = pick(effectiveLimits(), now());
     return state.accounts.map((a) => ({
       id: a.id,
       label: a.label,
@@ -616,7 +659,7 @@ function createClaudeAccounts(deps) {
 
   return {
     list, add, rename, remove, moveUp, moveToTop, setReserve, clearLimit, active, freeAccount, markLimited,
-    failoverActive, authLayer, usageTargets, setUsage,
+    markAuthFailed, failoverActive, authLayer, usageTargets, setUsage,
   };
 }
 
