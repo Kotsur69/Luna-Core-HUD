@@ -22,7 +22,7 @@ const {
   PROTOCOL_VERSIONS,
   TOOLS,
 } = require('../src/intake.js');
-const { normalizeTodo, MAX_ITEMS } = require('../src/todo.js');
+const { normalizeTodo, MAX_ITEMS, MAX_TAGS } = require('../src/todo.js');
 const { withIntakeMcp, intakeState } = require('../src/launch.js');
 
 const NOW = 1_800_000_000_000;
@@ -146,6 +146,96 @@ test('applyUpdate sets original once and never overwrites or removes it', () => 
 test('luna_todo_update advertises the original field', () => {
   const update = TOOLS.find((tool) => tool.name === 'luna_todo_update');
   assert.ok(update.inputSchema.properties.patch.properties.original);
+});
+
+// ---- applyUpdate: incremental tags ----------------------------------------------
+
+test('luna_todo_update advertises addTags and removeTags as string arrays', () => {
+  const props = TOOLS.find((tool) => tool.name === 'luna_todo_update').inputSchema.properties.patch.properties;
+  for (const key of ['addTags', 'removeTags']) {
+    assert.equal(props[key].type, 'array');
+    assert.equal(props[key].items.type, 'string');
+  }
+});
+
+test('applyUpdate addTags merges onto existing tags and keeps steer', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer', 'lunaswork'] }];
+  const out = applyUpdate(list, 1, { addTags: ['godmode2'] });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.card.tags, ['steer', 'lunaswork', 'godmode2']);
+  assert.deepEqual(list[0].tags, ['steer', 'lunaswork']); // input untouched
+});
+
+test('applyUpdate addTags works on a card with no tags yet', () => {
+  const out = applyUpdate([{ text: 'a', done: false, at: 1 }], 1, { addTags: ['solo'] });
+  assert.deepEqual(out.card.tags, ['solo']);
+});
+
+test('applyUpdate addTags deduplicates case-insensitively', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer'] }];
+  const out = applyUpdate(list, 1, { addTags: ['STEER', ' GodMode1 ', 'godmode1'] });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.card.tags, ['steer', 'godmode1']);
+});
+
+test('applyUpdate removeTags removes case-insensitively and leaves other tags', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer', 'godmode1', 'solo'] }];
+  const out = applyUpdate(list, 1, { removeTags: ['GODMODE1', 'missing'] });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.card.tags, ['steer', 'solo']);
+});
+
+test('applyUpdate removeTags of the last tag drops the field', () => {
+  const out = applyUpdate([{ text: 'a', done: false, at: 1, tags: ['solo'] }], 1, { removeTags: ['solo'] });
+  assert.equal(out.ok, true);
+  assert.equal('tags' in out.card, false);
+});
+
+test('applyUpdate applies addTags before removeTags', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer', 'godmode1'] }];
+  const out = applyUpdate(list, 1, { addTags: ['godmode2', 'solo'], removeTags: ['godmode1', 'solo'] });
+  assert.deepEqual(out.card.tags, ['steer', 'godmode2']);
+});
+
+test('applyUpdate addTags drops invalid tag values like the sanitizer does', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer'] }];
+  const out = applyUpdate(list, 1, { addTags: ['bad tag', '-lead', 'x'.repeat(41), '', 'ok'] });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.card.tags, ['steer', 'ok']);
+});
+
+test('applyUpdate rejects non-array or non-string addTags/removeTags', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer'] }];
+  for (const patch of [{ addTags: 'godmode1' }, { addTags: [1] }, { removeTags: null }, { removeTags: [{}] }]) {
+    const out = applyUpdate(list, 1, patch);
+    assert.equal(out.ok, false, JSON.stringify(patch));
+    assert.match(out.error, /must be an array of strings/);
+  }
+});
+
+test('applyUpdate refuses tags combined with addTags or removeTags', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer'] }];
+  for (const patch of [{ tags: ['x'], addTags: ['y'] }, { tags: null, removeTags: ['steer'] }]) {
+    const out = applyUpdate(list, 1, patch);
+    assert.equal(out.ok, false);
+    assert.match(out.error, /cannot be combined/);
+  }
+});
+
+test('applyUpdate addTags refuses to exceed the tag cap instead of dropping tags', () => {
+  const tags = Array.from({ length: MAX_TAGS }, (_v, i) => `t${i}`);
+  const list = [{ text: 'a', done: false, at: 1, tags }];
+  const out = applyUpdate(list, 1, { addTags: ['extra'] });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /at most/);
+  // Re-adding an existing tag at the cap is fine.
+  assert.equal(applyUpdate(list, 1, { addTags: ['T0'] }).ok, true);
+});
+
+test('applyUpdate tags still replaces and null still clears', () => {
+  const list = [{ text: 'a', done: false, at: 1, tags: ['steer', 'solo'] }];
+  assert.deepEqual(applyUpdate(list, 1, { tags: ['godmode3'] }).card.tags, ['godmode3']);
+  assert.equal('tags' in applyUpdate(list, 1, { tags: null }).card, false);
 });
 
 test('listView hides done items unless asked', () => {

@@ -36,6 +36,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { normalizeTodo, normalizeTodos, MAX_ITEMS, MAX_TAGS } = require('./todo');
 const {
+  cleanTags,
   cardLimitError,
   MAX_TEXT_CHARS,
   MAX_DETAILS_CHARS,
@@ -107,7 +108,7 @@ const CARD_PROPERTIES = {
     type: 'array',
     maxItems: MAX_TAGS,
     items: { type: 'string', pattern: '^[a-z0-9][a-z0-9:_-]{0,39}$' },
-    description: "Lowercase labels, e.g. `run:<runId>` (Luna's Work backlog) or `steer` (the user's steering). Invalid ones are dropped. On update the list REPLACES all tags: send the existing ones you want to keep (never drop `steer`).",
+    description: "Lowercase labels, e.g. `run:<runId>` (Luna's Work backlog) or `steer` (the user's steering). Invalid ones are dropped. On update the list REPLACES all tags: send the existing ones you want to keep (never drop `steer`), or use addTags/removeTags instead.",
   },
 };
 
@@ -171,6 +172,19 @@ const TOOLS = [
             text: TEXT_PROPERTY,
             ...CARD_PROPERTIES,
             dependsOn: { type: 'array', items: { type: 'number' }, description: '`at` ids of other cards.' },
+            addTags: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Tags to ADD to the existing ones (case-insensitive, duplicates ignored, invalid ones dropped). ' +
+                `Refused when the card would exceed ${MAX_TAGS} tags. Cannot be combined with \`tags\`.`,
+            },
+            removeTags: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Tags to REMOVE (case-insensitive); other tags stay. Applied after addTags. Cannot be combined with `tags`.',
+            },
             original: {
               type: 'string',
               maxLength: MAX_TEXT_CHARS,
@@ -268,6 +282,51 @@ function applyAdd(list, tasks, now) {
   return { ok: true, list: [...list, ...added], added };
 }
 
+/** Trimmed, lowercased tag for case-insensitive comparison (validity is checked by normalizeTodo). */
+const tagKey = (tag) => tag.trim().toLowerCase();
+
+/**
+ * Validates patch.addTags / patch.removeTags at the boundary.
+ * @returns {string|null} an error message, or null when they are usable
+ */
+function incrementalTagsError(patch) {
+  const hasAdd = patch.addTags !== undefined;
+  const hasRemove = patch.removeTags !== undefined;
+  if (!hasAdd && !hasRemove) return null;
+  if ('tags' in patch) {
+    return 'patch.tags (replace all) cannot be combined with addTags/removeTags - use one or the other';
+  }
+  for (const key of ['addTags', 'removeTags']) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.some((tag) => typeof tag !== 'string')) {
+      return `patch.${key} must be an array of strings`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The card's tags after addTags then removeTags, built from a copy of
+ * `currentTags`. Existing tags keep their order; new valid ones are appended.
+ * @returns {{ok:true, tags:string[]}|{ok:false, error:string}}
+ */
+function mergeTags(currentTags, addTags = [], removeTags = []) {
+  const removing = new Set(removeTags.map(tagKey));
+  const merged = [];
+  for (const tag of [...(currentTags || []), ...addTags]) {
+    // Invalid tags are dropped here exactly as normalizeTodo would drop them.
+    const clean = cleanTags([tag]);
+    const key = clean ? clean[0] : null;
+    if (key && !merged.includes(key)) merged.push(key);
+  }
+  const next = merged.filter((tag) => !removing.has(tag));
+  if (next.length > MAX_TAGS) {
+    return { ok: false, error: `a card holds at most ${MAX_TAGS} tags (this change would leave ${next.length})` };
+  }
+  return { ok: true, tags: next };
+}
+
 /**
  * luna_todo_update on a list. Never mutates `list`.
  * @returns {{ok:true, list:Array, card:object}|{ok:false, error:string}}
@@ -275,6 +334,8 @@ function applyAdd(list, tasks, now) {
 function applyUpdate(list, at, patch) {
   if (typeof at !== 'number' || !Number.isFinite(at)) return { ok: false, error: 'at must be a number' };
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, error: 'patch must be an object' };
+  const tagsError = incrementalTagsError(patch);
+  if (tagsError) return { ok: false, error: tagsError };
   const index = list.findIndex((item) => item.at === at);
   if (index < 0) return { ok: false, error: `no card with at=${at}` };
   const tooLong = cardLimitError(patch, 'patch');
@@ -296,6 +357,12 @@ function applyUpdate(list, at, patch) {
   // it: it is the user's own words, the yardstick a later rewrite is
   // checked against, and no rewrite gets to move that yardstick.
   if (!current.original && typeof patch.original === 'string') changes.original = patch.original;
+  if (patch.addTags !== undefined || patch.removeTags !== undefined) {
+    const merged = mergeTags(current.tags, patch.addTags, patch.removeTags);
+    if (!merged.ok) return merged;
+    // An empty list makes normalizeTodo drop the field, same as tags: null.
+    changes.tags = merged.tags;
+  }
   // done/at are never patchable - ticking a card is the user's (or, later,
   // the run controller's) call, not the planning session's.
   const card = normalizeTodo({ ...kept, ...changes, done: current.done, at: current.at });

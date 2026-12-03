@@ -26,7 +26,7 @@
 
 'use strict';
 
-/** How often the machine is sampled. Fast enough to feel live, slow enough to be free. */
+/** How often the machine is sampled, in milliseconds. Fast enough to feel live, slow enough to be free. */
 const SAMPLE_MS = 2000;
 
 /** Platforms where os.loadavg() reports real numbers rather than zeros. */
