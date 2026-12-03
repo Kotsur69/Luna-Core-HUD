@@ -1,30 +1,19 @@
 # Luna Core Memory: a RAG-style memory across all projects
 
-Status: **phases 1 to 5 built** (2026-11-11), **#godmode5 built** (2026-11-23). Written
-2026-11-10. Section 0 holds the decisions made so far; section 11 lists the questions they
-answer.
+> **🟡 CORE BUILT (Phases 1–5 + post-phase-5 suite), TBC ITEMS REMAIN (audited 2026-11-20).**
+> Moved from `docs/untouched_docs/rag-stylememory.md` on 2026-11-20. Phases 1, 2, 2b, 3, 4 and 5, all 8 post-phase-4 improvements, `memory_propose` (`src/memorypropose.js`), phone inbox/approve/reject (`src/hostmemory.js`, `mobile/src/views/memory.js`), `agy` first-prompt card delivery (`src/launch.js`), usefulness scan (`src/memoryscan.js`), conflict detection and merge (`src/memoryconflict.js`), decay and archive (`src/memorydecay.js`), God Mode brief injection (`src/memoryinject.js`), repeat-failure detection (`src/memoryfailures.js`), "Check if still true" (`src/memorycheck.js`), `'changed'` git-commit flag (`src/memorychanges.js`), run-obsolete reporting (`src/memoryrunstale.js`), Memory-to-To-do (`src/memorytodo.js`), Memory sidebar panel (`src/renderer/modules/memorypanel.js`) and History/provenance (`src/memoryprovenance.js`) are built on `main`.
+>
+> **Remaining TBC as of 2026-11-20:**
+> 1. **Repo doc reference chunks** (decision 22 / question 6): index `docs/reference/ENGINEERING_NOTES.md`, `docs/tbc_docs/*` and project plan docs locally, ranked below memories.
+> 2. **HUD "Export all to a folder" backup action** (decision 12).
+> 3. **Retire Claude Code auto-memory index loading** (decision 21 / post-phase-3 note — now unblocked since capture + `memory_propose` are both built).
+> 4. **Phone search** (phase 6 optional: read-only Supabase mirror or signed `memory.search` host command; phone currently does inbox/approve/reject only).
+> 5. **Section 9 quality gate & calibration** (live log Nov 12–20 shows **21.2% approval rate** [18 approved / 67 rejected], below the 33% floor, and only **1 `memory_search` + 4 `memory_get` calls across 201 tab starts** — extractor prompt & read-path activation need tuning).
+> 6. **Phase 7 (conditional on evals):** per-prompt automatic retrieval / reranking.
+> 7. **Bonus — Live Work Map gaps:** `observer.js` still drops `is_error` / `toolDenialKind` (no Hooks station) and drops the `Skill` tool (Skills station stays dark); `agy` telemetry fix (slice 1 of Live Map card) not started.
 
-### Status after #godmode5 (2026-11-23)
-
-Every #godmode5 feature is built and covered by tests (hashes are the feature commits on
-the God Mode branch). The plan stays here until the last gate below is passed.
-
-| Feature | State | Where |
-|---------|-------|-------|
-| 5-axis rubric capture scoring and memory expiry | Built | `0230704` |
-| Antigravity (agy) session capture | Built | `f992137` |
-| Origin-session drawer with Interrogate, Export all backup | Built | `af3a86b`, `src/memoryexport.js`, `src/renderer/modules/memoryorigin.js` |
-| Local-only repo doc chunks in `memory_search` (decision 22) | Built | `c2fe699`, `src/memorydocs.js` |
-| Phone memory search, rejection reasons, inbox swipes | Built | `b4e654f`, `b79e520` |
-| Live Work Map: Hooks station, tool error pulses, Skill tool | Built | `e9f7c5d` |
-| Vector-assisted God Mode brief memory and brief-outcome events | Built | `6fa3d17`, `src/orchestraBriefMemory.js` |
-| Per-prompt auto-recall (phase 7 lite, opt-in `memoryAutoRecall`) | Built | `31aad40`, `12a10a8`, `src/memoryrecall.js`, `src/memoryrecallhook.js` |
-| Semantic dedup and the Rejected-Embedding Shield | Built | `ec6e8db`, `src/memoryshield.js` |
-| Use boost, conflict/dispute penalties, LLM merge draft | Built | `7fd0608` |
-| Cross-PC review signals (rejections, disputes, reads) | Built | `731c4d4`, `src/memorysignals.js` |
-| Weekly Sleep Pass consolidation and architecture-map refresh | Built | `c42fe52`, `src/memoryconsolidate.js` |
-| `luna memory audit [--days N]` quality-gate report | Built | `src/memoryuse.js`, `scripts/luna.js` |
-| **Mati's live check** in a running LunaCore on both PCs | **Open** | The only gate left before this plan moves to `docs/done_docs/` |
+Status: **phases 1 to 5 + post-phase-5 suite built; TBC items tracked above** (updated 2026-11-20, written 2026-11-10). Section 0 holds the
+decisions made so far; section 11 lists the questions they answer.
 
 ## 0. Decisions so far (2026-11-11)
 
@@ -398,20 +387,18 @@ shapes, a captured memory becomes global only by a "Make global" click, and the 
 shows when the session read outside content. Each card replaces its bullet above when
 it lands.
 
-Not built in phase 4:
+Not built in phase 4 (status updated 2026-11-20):
 
-- **`memory_propose`** (section 7 step 5, "remember this" mid-session). Claude
-  auto-memory still does that job and its index stays loaded (see above).
-- **The "where we stopped" note.** Still proposed, not decided.
-- **Auto-accept for low-risk types** (question 4). Everything is approved by hand until
-  the approval rate is known. (Built later as an opt-in switch per type, 2026-11-13.)
+- **(Built later — `src/memorypropose.js`, `src/memorytools.js`.) `memory_propose`** (section 7 step 5, "remember this" mid-session). Retiring Claude auto-memory index loading is still TBC.
+- **(Built 2026-11-13 — `src/memorynote.js`.) The "where we stopped" note.**
+- **(Built 2026-11-13 — `src/memoryautoaccept.js`.) Auto-accept for low-risk types** (question 4, opt-in per type + 90+ score switch).
 
 To judge after a week (section 9, inbox quality): the share of candidates approved. Under
-about a third means the extractor prompt is wrong.
+about a third means the extractor prompt is wrong. *(Checked 2026-11-20: 18 approved / 67 rejected = 21.2% — below the 1/3 floor; extractor prompt needs rework.)*
 
 ### Improvements proposed after phase 4 (2026-11-11)
 
-Recommended by Luna, in the order she would build them. None is decided yet.
+Recommended by Luna, in the order she would build them. **All 8 are now built** (status updated 2026-11-20).
 
 1. **(Built in phase 5.) Measure for a week before adding anything.** Log per capture what was proposed,
    approved, edited and rejected, per type. Under about a third approved means the
@@ -421,16 +408,14 @@ Recommended by Luna, in the order she would build them. None is decided yet.
 2. **(Built in phase 5.) Feed rejections back to the extractor.** The titles of the last 20 rejected
    candidates go into the prompt as "not wanted". A rejected file is deleted today, so
    this needs a small local list of rejected titles.
-3. **The "where we stopped" note.** One short note per project, overwritten at each
+3. **(Built 2026-11-13, see below.) The "where we stopped" note.** One short note per project, overwritten at each
    capture: what was being built, what is done, what is left. It is shown on the card
    and needs no approval, because it is a status that decays, not a fact.
 4. **(Built 2026-11-13, see below.) Keyboard review in the inbox.** `A` approve, `R` reject, `E` edit, arrows to move.
-5. **Approve from the phone.** The inbox already syncs; the phone app needs the list and
-   two buttons.
-6. **Embeddings (phase 2b).** Three of the four misses on the golden set are Polish
-   questions against English memories. It matters more as captured memories pile up.
-7. **Capture a God Mode run once, from its run report,** not per worker tab (decision
-   49). One model call per run, and workers meet exactly the gotchas worth keeping.
+5. **(Built — `src/hostmemory.js`, `mobile/src/views/memory.js`.) Approve from the phone.** Signed host commands (`memory.inbox`, `memory.approve`, `memory.reject`) in the phone app.
+6. **(Built 2026-11-12, see phase 2b above.) Embeddings (phase 2b).** Local Qwen3-Embedding 4B/0.6B via LM Studio + hybrid FTS5 search.
+7. **(Built 2026-11-13, see below.) Capture a God Mode run once, from its run report,** not per worker tab (decision
+   49). One model call per run, plus repeat-failure detection and run-obsolete reporting.
 8. **(Built 2026-11-13, opt-in, see below.) Auto-accept low-risk types** once a type's approval rate has stayed above about
    90% for a few weeks (question 4).
 
