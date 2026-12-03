@@ -55,7 +55,7 @@ const { isAgyModel } = require('./workerModels');
 /** Every Gmail connector tool, so a job can deny all but the ones it uses. */
 const GMAIL_TOOLS = [
   'apply_sensitive_message_label', 'apply_sensitive_thread_label', 'create_draft', 'create_label',
-  'delete_draft', 'delete_label', 'forward', 'get_draft', 'get_message', 'get_thread', 'label_message',
+  'delete_draft', 'delete_label', 'download_gmail_attachment', 'forward', 'get_draft', 'get_message', 'get_thread', 'label_message',
   'label_thread', 'list_drafts', 'list_labels', 'mark_message_spam', 'mark_thread_spam', 'reply',
   'search_threads', 'send_message', 'trash_message', 'trash_thread', 'unlabel_message',
   'unlabel_thread', 'unmark_message_spam', 'unmark_thread_spam', 'untrash_message', 'untrash_thread',
@@ -250,10 +250,14 @@ function runJob({ prompt, model, allowed, lean, readOnly = false, cwd = null, en
     // prompt does not fit a Windows command line (32,767 characters); `-p`
     // with no prompt reads it from standard input.
     if (stdin) args.splice(1, 1);
+    // Non-lean jobs need the claude.ai connectors; Claude Code defaults to
+    // non-blocking MCP startup, which can fire turn 1 before Gmail connects
+    // and leave the model with tools=[].
+    const jobEnv = lean ? env : { ...(env || process.env), MCP_CONNECTION_NONBLOCKING: 'false' };
     const child = exec(
       'claude',
       args,
-      { env, cwd: readOnly ? cwd : os.tmpdir(), timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      { env: jobEnv, cwd: readOnly ? cwd : os.tmpdir(), timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       (error, stdout) => {
         if (error) {
           if (error.code === 'ENOENT') return resolve({ ok: false, reason: 'no-claude' });
@@ -269,10 +273,12 @@ function runJob({ prompt, model, allowed, lean, readOnly = false, cwd = null, en
         return resolve({ ok: true, answer, costUsd });
       }
     );
-    if (stdin && child && child.stdin) {
+    if (child && child.stdin) {
       // A CLI that exits early closes the pipe: the exec callback reports that failure.
       child.stdin.on('error', () => {});
-      child.stdin.end(prompt);
+      // Always close stdin: leaving the pipe open makes `claude -p` stall 3s waiting for input.
+      if (stdin) child.stdin.end(prompt);
+      else child.stdin.end();
     }
   });
 }

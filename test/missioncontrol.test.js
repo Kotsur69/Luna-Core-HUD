@@ -32,6 +32,7 @@ test('mail preview job allows only search/get and denies every other connector t
   const denied = argAfter(args, '--disallowedTools').split(',');
   assert.ok(denied.includes('mcp__claude_ai_Gmail__trash_thread'));
   assert.ok(denied.includes('mcp__claude_ai_Gmail__send_message'));
+  assert.ok(denied.includes('mcp__claude_ai_Gmail__download_gmail_attachment'));
   assert.ok(denied.includes('mcp__claude_ai_Google_Calendar__delete_event'));
   for (const tool of mail.PREVIEW_TOOLS) assert.ok(!denied.includes(tool));
 });
@@ -210,6 +211,71 @@ test('mission IPC on a Claude model never asks for the agy env; junk falls back 
     assert.equal(calls[0].agyEnv, null);
     assert.equal(h.asked.length, 0);
   }
+});
+
+test('runJob on Claude: connector jobs block on MCP startup and close unused stdin without mutating env', async () => {
+  const seen = { stdinEnded: false, stdinArg: 'unset' };
+  const exec = (file, args, opts, cb) => {
+    seen.file = file;
+    seen.opts = opts;
+    setImmediate(() => cb(null, JSON.stringify({ result: '{"summary":"ok"}', total_cost_usd: 0.01 }), ''));
+    return {
+      stdin: {
+        on: () => {},
+        end: (text) => {
+          seen.stdinEnded = true;
+          seen.stdinArg = text;
+        },
+      },
+    };
+  };
+  const callerEnv = { PATH: '/claude/bin', MCP_CONNECTION_NONBLOCKING: 'true' };
+  const res = await runner.runJob({
+    prompt: 'scan',
+    model: 'haiku',
+    allowed: mail.PREVIEW_TOOLS,
+    env: callerEnv,
+    exec,
+  });
+  assert.deepEqual(res, { ok: true, answer: { summary: 'ok' }, costUsd: 0.01 });
+  assert.equal(seen.file, 'claude');
+  assert.equal(seen.opts.env.MCP_CONNECTION_NONBLOCKING, 'false');
+  assert.equal(seen.opts.env.PATH, '/claude/bin');
+  // Caller's env object must not be mutated.
+  assert.equal(callerEnv.MCP_CONNECTION_NONBLOCKING, 'true');
+  // Unused stdin pipe is closed immediately (no 3s CLI stall).
+  assert.equal(seen.stdinEnded, true);
+  assert.equal(seen.stdinArg, undefined);
+});
+
+test('runJob on Claude: lean jobs leave MCP_CONNECTION_NONBLOCKING untouched and still close unused stdin', async () => {
+  const seen = { stdinEnded: false, stdinArg: 'unset' };
+  const exec = (file, args, opts, cb) => {
+    seen.opts = opts;
+    setImmediate(() => cb(null, JSON.stringify({ result: '{"ok":true}', total_cost_usd: 0.001 }), ''));
+    return {
+      stdin: {
+        on: () => {},
+        end: (text) => {
+          seen.stdinEnded = true;
+          seen.stdinArg = text;
+        },
+      },
+    };
+  };
+  const callerEnv = { PATH: '/claude/bin' };
+  const res = await runner.runJob({
+    prompt: 'parse',
+    model: 'haiku',
+    lean: true,
+    env: callerEnv,
+    exec,
+  });
+  assert.deepEqual(res, { ok: true, answer: { ok: true }, costUsd: 0.001 });
+  assert.equal(seen.opts.env, callerEnv);
+  assert.equal('MCP_CONNECTION_NONBLOCKING' in seen.opts.env, false);
+  assert.equal(seen.stdinEnded, true);
+  assert.equal(seen.stdinArg, undefined);
 });
 
 // ---- unwrapJobOutput -----------------------------------------------------------
