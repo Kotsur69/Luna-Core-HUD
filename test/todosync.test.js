@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 
 const sync = require('../src/todosync.js');
+const { MAX_ITEMS } = require('../src/todorows.js');
 
 const item = (at, text, extra = {}) => ({ text, done: false, at, ...extra });
 const empty = () => ({ snap: {}, u: {}, gone: {} });
@@ -70,8 +71,8 @@ test('merge: local order is kept; arrivals are appended oldest first; the cap ho
   const meta = sync.stamp(local, empty(), 100);
   const peer = { items: [9, 7].map((at) => ({ ...item(at, `p${at}`), u: 50 })), gone: {} };
   assert.deepEqual(sync.merge(local, meta, [peer], 110).list.map((x) => x.at), [5, 3, 7, 9]);
-  const many = { items: Array.from({ length: 150 }, (_, i) => ({ ...item(1000 + i, `x${i}`), u: 50 })), gone: {} };
-  assert.equal(sync.merge(local, meta, [many], 110).list.length, 100);
+  const many = { items: Array.from({ length: MAX_ITEMS + 50 }, (_, i) => ({ ...item(1000 + i, `x${i}`), u: 50 })), gone: {} };
+  assert.equal(sync.merge(local, meta, [many], 110).list.length, MAX_ITEMS);
 });
 
 test('peer validation: junk, forged keys, future stamps and oversized lists are dropped', () => {

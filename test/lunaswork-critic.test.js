@@ -21,7 +21,7 @@ const C = require('../src/lunasworkCritic.js');
 const Pack = require('../src/lunasworkPack.js');
 const { changelogEntry, withChangelogEntry, appendChangelog, CHANGELOG_FILE } = require('../src/lunasworkCriticPack.js');
 const { orderCards } = require('../src/lunasworkRules.js');
-const { MAX_DETAILS_CHARS } = require('../src/todorows.js');
+const { MAX_DETAILS_CHARS, MAX_ITEMS } = require('../src/todorows.js');
 
 const RUN_ID = 'amsteel-1';
 const RUN_TAG = 'run:amsteel-1';
@@ -468,7 +468,7 @@ test('validateCritique drops bad cards and caps card text', () => {
 });
 
 test('a full to-do list keeps the most urgent cards and warns', async () => {
-  const full = Array.from({ length: 99 }, (_v, i) => ({ text: `t${i}`, done: false, at: i + 1 }));
+  const full = Array.from({ length: MAX_ITEMS - 1 }, (_v, i) => ({ text: `t${i}`, done: false, at: i + 1 }));
   const store = memStore(full);
   const raw = critique({ cards: [card({ text: 'feel' }), card({ kind: 'bug', text: 'bug' })] });
   const res = await C.runCritic(baseOpts({ todoStore: store, runClaude: fakeClaude(envelope(raw)).run }));
