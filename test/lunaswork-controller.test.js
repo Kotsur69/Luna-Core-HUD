@@ -1541,6 +1541,46 @@ test('missing-script warnings before the playtest\'s own actions: the app is sto
   assert.equal(h.ended[0].history[0].score, 50);
 });
 
+test('a Playtester that played nothing (no journey, no screenshot) pauses the run instead of scoring 0', async () => {
+  // Run lwmx9g2oaj: an agy Playtester without the game tools answered ok four times, scored 0, PLATEAU.
+  const notices = [];
+  const h = harness({ deps: { onToolDown: [(_run, down) => notices.push(down)] } });
+  const untouched = (o) => ({
+    ok: true, mode: o.mode, model: 'agy', modelReason: 'setting',
+    report: { mode: 'explore', findings: [], scores: [], journeys: [], screens: [] },
+  });
+  h.next.playtest.push(untouched);
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  assert.deepEqual([h.ctl.status().phase, h.ctl.status().waitReason], ['playtesting', TOOL_DOWN_REASON]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].environment, 'no-play');
+  assert.equal(h.calls.critic.length, 0, 'nothing is scored while the run waits');
+  assert.equal(h.stored.current.launch, null, 'the next try starts the app again');
+  // Once the tools are back, the next pass plays and is scored as usual.
+  await h.fire();
+  assert.equal(h.calls.playtest.length, 2);
+  assert.equal(h.ended[0].history[0].score, 50);
+  assert.equal(h.ended[0].history[0].inconclusive, undefined);
+});
+
+test('a Playtester that played nothing past the pause ceiling is inconclusive, never a 0', async () => {
+  const h = harness();
+  const untouched = (o) => ({
+    ok: true, mode: o.mode, model: 'agy', modelReason: 'setting',
+    report: { mode: 'explore', findings: [], scores: [], journeys: [], screens: [] },
+  });
+  h.next.playtest.push(...Array.from({ length: 7 }, () => untouched));
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  for (let i = 0; i < 6 && !h.ended.length; i += 1) await h.fire();
+  const run = h.ended[0];
+  assert.equal(run.toolDownPauses, 6);
+  assert.equal(run.history[0].score, null, 'never a 0 for the milestone');
+  assert.equal(run.history[0].inconclusive.reason, 'no-play');
+  assert.match(logText(h), /playtest inconclusive \(no-play\)/);
+});
+
 test('an inconclusive iteration after a scored one is never rolled back and never scored 0', async () => {
   const cp = fakeCheckpoints();
   const todos = Array.from({ length: 4 }, (_, i) => card(i + 1));

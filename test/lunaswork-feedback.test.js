@@ -264,7 +264,7 @@ function harness({ todos = [existing(1, 'Totals are wrong')], milestonePassAt = 
         mode: o.mode,
         findings: [],
         scores: [],
-        journeys: [],
+        journeys: [{ name: 'j', passed: true }],
         screens: [],
         checks: (o.checks || []).flatMap((c) => c.checks.map((_, i) => ({ card: c.card, check: i, passed: true, evidence: { screenshot: 'a.png', steps: ['look'] } }))),
       },

@@ -17,9 +17,11 @@
 // agy has no --json-schema) and whether the call may edit files (--tools
 // naming Write / Edit, or an accept-edits / bypass permission mode ->
 // `--mode accept-edits`), and an 'agy:<id>' model (-> agy's `--model <id>`).
+// An inline --mcp-config (the Playtester's app bridge, the Researcher's
+// browser) is written into agy's own MCP config for the length of the call
+// (src/agyCallServers.js) and named in the prompt; agy has no such flag.
 // Everything else is Claude-only and dropped: the
-// tool allow / deny lists, --mcp-config (agy reads MCP servers only from its
-// own config file, src/launch.js header), --agent, --effort, the dollar cap.
+// tool allow / deny lists, --agent, --effort, the dollar cap.
 // So a read-only role on agy is read-only because agy's --print mode is not
 // given accept-edits, not because a tool list says so.
 //
@@ -33,6 +35,7 @@ const { runAgyPrint, agyJsonPrompt, extractJsonObject } = require('./orchestraAg
 const { AGY_MODEL } = require('./claudeModels');
 const { isAgyModel, agyModelIdOf } = require('./workerModels');
 const { sharedAgyModels } = require('./agymodels');
+const { serversFromArgs, sharedAgyCallServers, toolsNote } = require('./agyCallServers');
 
 /** Claude tools that write files: a call allowed any of them may edit on agy too. */
 const EDIT_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -113,11 +116,12 @@ function agyEnvelope(text, { structured = true } = {}) {
  * the live `agy models` list (src/agymodels.js, read once if it never was);
  * an id it does not hold is refused ('badAgyModel') and never reaches argv.
  * @param {{args:string[], prompt:string, cwd:string, env:object|null, timeoutMs:number, execImpl?:Function,
- *   agyModels?:{ensure:Function, isKnownId:Function}}} call
- *   env: the agy profile's env; null = no agy profile; agyModels: the model cache (default: the shared one)
+ *   agyModels?:{ensure:Function, isKnownId:Function}, callServers?:{withServers:Function}}} call
+ *   env: the agy profile's env; null = no agy profile; agyModels: the model cache (default: the shared one);
+ *   callServers: where the argv's MCP servers go for the call (default: the shared one, off until main sets it)
  * @returns {Promise<{stdout:string}|{error:string, detail?:string}>}
  */
-async function execAgy({ args, prompt, cwd, env, timeoutMs, execImpl, agyModels }) {
+async function execAgy({ args, prompt, cwd, env, timeoutMs, execImpl, agyModels, callServers }) {
   if (!env || typeof env !== 'object') return { error: 'noAgyProfile', detail: NO_PROFILE_DETAIL };
   const model = agyModelIdOf(argValue(args, '--model'));
   if (model) {
@@ -126,14 +130,18 @@ async function execAgy({ args, prompt, cwd, env, timeoutMs, execImpl, agyModels 
     if (!cache.isKnownId(model)) return { error: 'badAgyModel', detail: `agy model "${model}" is not in the \`agy models\` list` };
   }
   const schema = schemaOf(args);
-  const res = await runAgyPrint({
-    cwd,
-    env,
-    timeout: timeoutMs,
-    edits: wantsEdits(args),
-    model,
-    prompt: schema ? agyJsonPrompt(prompt, schema) : String(prompt || ''),
-    ...(typeof execImpl === 'function' ? { execImpl } : {}),
+  const tools = callServers || sharedAgyCallServers();
+  const res = await tools.withServers(serversFromArgs(args), (names) => {
+    const text = [String(prompt || ''), toolsNote(names)].filter(Boolean).join('\n\n');
+    return runAgyPrint({
+      cwd,
+      env,
+      timeout: timeoutMs,
+      edits: wantsEdits(args),
+      model,
+      prompt: schema ? agyJsonPrompt(text, schema) : text,
+      ...(typeof execImpl === 'function' ? { execImpl } : {}),
+    });
   });
   if (!res.ok) return { error: res.error, ...(res.detail ? { detail: res.detail } : {}) };
   return { stdout: agyEnvelope(res.stdout, { structured: schema !== null }) };

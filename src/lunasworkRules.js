@@ -204,6 +204,8 @@ const ENVIRONMENT_REASONS = Object.freeze({
   adapterStart: 'adapter-start',
   // Missing-script warnings in the console before the playtest's own actions: stale assemblies.
   missingScripts: 'missing-scripts',
+  // The Playtester answered without playing at all: no journey, no screenshot (its tools were not attached).
+  noPlay: 'no-play',
 });
 const ENVIRONMENT_REASON_LIST = Object.freeze(Object.values(ENVIRONMENT_REASONS));
 // Unity's words for a component whose script class is gone (not compiled, or a stale assembly).
@@ -265,6 +267,29 @@ function playtestEnvironment({ launch = null, startConsole = [] } = {}) {
     reason: ENVIRONMENT_REASONS.missingScripts,
     detail: `${missing.length} missing-script warning(s) before the playtest's own actions - stale or uncompiled scripts`,
     errors: missing,
+  });
+}
+
+/**
+ * An explore pass that never touched the app: a validated report with no
+ * journey run and no screenshot taken in the session. Scoring it 0 would read
+ * as a broken game and drive the plateau rule (run lwmx9g2oaj: an agy
+ * Playtester without its game tools), so it is inconclusive instead. A
+ * missing or failed report is the failed-playtest path's, never this one.
+ * @param {unknown} report lunasworkPlaytest.validateReport output
+ * @returns {{reason:string, detail:string, errors:string[]}|null}
+ */
+function untouchedPlaytest(report) {
+  if (!isPlainObj(report) || !Array.isArray(report.journeys) || !Array.isArray(report.screens)) return null;
+  const some = (key) => Array.isArray(report[key]) && report[key].length > 0;
+  // Any trace of play counts: a journey, a screenshot, a finding, a score, a variant shot,
+  // or a built-card check answered pass / fail (notRun is the "could not" answer).
+  if (['journeys', 'screens', 'findings', 'scores', 'variantShots'].some(some)) return null;
+  if (Array.isArray(report.checks) && report.checks.some((c) => isPlainObj(c) && c.result !== 'notRun')) return null;
+  return cleanInconclusive({
+    reason: ENVIRONMENT_REASONS.noPlay,
+    detail: 'the Playtester reported no journey and no screenshot - its app tools were likely not attached',
+    errors: [],
   });
 }
 
@@ -755,6 +780,7 @@ module.exports = {
   missingScriptWarnings,
   playtestEnvironment,
   isInconclusive,
+  untouchedPlaytest,
   rollbackDecision,
   lastGoodIteration,
   stopVerdict,

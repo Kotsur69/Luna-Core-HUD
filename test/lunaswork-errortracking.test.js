@@ -232,7 +232,7 @@ test('controller: the first SHIP files the card and asks the DSN; the answer is 
       return { ok: true, integration: { state: 'done', skipped: [], selfCheck: { tests: 'passed' } }, plan: { packages: [] } };
     },
     createAdapter: (name, o) => ({ evidenceDir: path.join(repo, 'ev', `iter-${o.iteration}`), start: async () => ({ url: 'http://localhost:3000' }), stop: async () => true, tools: () => ({}) }),
-    playtest: async (o) => ({ ok: true, model: 'sonnet', report: { mode: o.mode, findings: [], scores: [], journeys: [], screens: [] } }),
+    playtest: async (o) => ({ ok: true, model: 'sonnet', report: { mode: o.mode, findings: [], scores: [], journeys: [{ name: 'j', passed: true }], screens: [] } }),
     shipGate: () => ({ allPassed: true }),
     critic: async () => ({ ok: true, verdict: 'ship', model: 'sonnet', milestone: { name: 'v1', passed: true, score: 90 }, next: null }),
     gitLog: async () => '',

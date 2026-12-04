@@ -196,3 +196,37 @@ test('execClaude keeps running a Claude model on claude', async () => {
   assert.notEqual(calls[0].bin, AGY_BIN);
   assert.deepEqual(calls[0].opts.env, { CLAUDE: '1' });
 });
+
+test('execAgy: the argv\'s --mcp-config servers are in agy\'s MCP config while agy runs, named in the prompt, then gone', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { createAgyCallServers, CALL_SERVER_PREFIX } = require('../src/agyCallServers');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'agyexec-mcp-')), 'mcp_config.json');
+  const callServers = createAgyCallServers({ file, nonce: () => 'c0ffee00' });
+  const mcp = { mcpServers: { 'unity-game': { type: 'stdio', command: 'node', args: ['bridge.js'], env: { ELECTRON_RUN_AS_NODE: '1' } } } };
+  let during = null;
+  const execImpl = (bin, args, opts, cb) => {
+    during = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const call = { stdin: '' };
+    execImpl.call = call;
+    setImmediate(() => cb(null, '{"verdict":"ship"}', ''));
+    return { stdin: { on: () => {}, end: (text) => (call.stdin = String(text)) } };
+  };
+  const res = await execAgy({
+    args: claudeArgs(['--strict-mcp-config', '--mcp-config', JSON.stringify(mcp)]),
+    prompt: 'Play the game.', cwd: '/ev', env: AGY_ENV, timeoutMs: 1000, execImpl, callServers,
+  });
+  const name = `${CALL_SERVER_PREFIX}c0ffee00-unity-game`;
+  assert.ok(res.stdout, JSON.stringify(res));
+  assert.deepEqual(during.mcpServers[name], { command: 'node', args: ['bridge.js'], env: { ELECTRON_RUN_AS_NODE: '1' } });
+  assert.match(execImpl.call.stdin, new RegExp(name), 'the prompt names the call\'s server');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers, {}, 'removed once agy is done');
+});
+
+test('execAgy: without a shared call-server instance nothing is written and the prompt is unchanged', async () => {
+  const { calls, execImpl } = fakeExec({ stdout: 'done' });
+  const mcp = { mcpServers: { 'unity-game': { command: 'node', args: ['bridge.js'] } } };
+  await execAgy({ args: claudeArgs(['--mcp-config', JSON.stringify(mcp)]), prompt: 'hi', cwd: '.', env: AGY_ENV, timeoutMs: 1000, execImpl });
+  assert.doesNotMatch(calls[0].stdin, /luna-tools-/);
+});

@@ -240,7 +240,7 @@ test('the controller books each phase: its time and the metered tokens of its ro
     playtest: async () => {
       clock += 3000;
       meter.add('playtester', usage(10, 0.1));
-      return { ok: true, model: 'sonnet', report: { findings: [], scores: [], journeys: [], screens: [] } };
+      return { ok: true, model: 'sonnet', report: { findings: [], scores: [], journeys: [{ name: 'j', passed: true }], screens: [] } };
     },
     shipGate: () => ({ allPassed: false }),
     critic: async () => ({ ok: true, verdict: 'continue', model: 'sonnet', milestone: { name: 'm', passed: false, score: 40 }, next: 'm', allPassed: false }),

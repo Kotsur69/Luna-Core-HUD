@@ -304,7 +304,8 @@ function harness({ todos = [DEP_CARD, UI_CARD], stored = null } = {}) {
       stop: async () => true,
       tools: () => ({}),
     }),
-    playtest: async (o) => ({ ok: true, model: 'sonnet', report: { mode: o.mode, findings: [], scores: [], journeys: [], screens: [] } }),
+    // A pass that played (one journey): an empty one is inconclusive (lunasworkRules.untouchedPlaytest).
+    playtest: async (o) => ({ ok: true, model: 'sonnet', report: { mode: o.mode, findings: [], scores: [], journeys: [{ name: 'j', passed: true }], screens: [] } }),
     shipGate: () => ({ allPassed: false }),
     // A rising score: no PLATEAU while the test drives the run.
     critic: async (o) => ({ ok: true, verdict: 'continue', model: 'sonnet', milestone: { name: 'skeleton', passed: false, score: 10 + o.iteration }, next: 'skeleton' }),

@@ -352,7 +352,8 @@ function controller(repo, research) {
       mode: o.mode,
       model: 'sonnet',
       modelReason: 'exploratory pass',
-      report: { findings: [], scores: [], journeys: [], screens: [] },
+      // A pass that played (one journey): an empty one is inconclusive (lunasworkRules.untouchedPlaytest).
+      report: { findings: [], scores: [], journeys: [{ name: 'j', passed: true }], screens: [] },
     }),
     shipGate: () => ({ allPassed: false }),
     critic: async () => ({

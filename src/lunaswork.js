@@ -148,6 +148,7 @@ const {
   nextFailCounts,
   stuckOutcome,
   playtestEnvironment,
+  untouchedPlaytest,
 } = require('./lunasworkRules');
 const { AGY_MODEL } = require('./claudeModels');
 const { isAgyModel } = require('./workerModels');
@@ -1330,6 +1331,17 @@ function createLunasWork(deps) {
     if (!res) res = await playtestAndStop('explore', checkList(built), run.current.variantTargets);
     if (isLimit(res)) return limited(res, 'playtester');
     logModel('playtester', res.model, res.modelReason);
+    // A pass that never touched the app (no journey, no screenshot) is an environment
+    // failure, not a score of 0: same pause as a failed start, then inconclusive.
+    const untouched = !env && res.ok === true ? untouchedPlaytest(res.report) : null;
+    if (untouched) {
+      if (toolGuard.environmentDown(untouched, 'playtester', run.profile && run.profile.adapter)) {
+        update({ current: { ...run.current, launch: null } });
+        return;
+      }
+      env = untouched;
+      logEvent(`playtest inconclusive (${env.reason}): ${env.detail.slice(0, 150)} - no score, no rollback`);
+    }
     if (!res.ok) logEvent(`playtest failed: ${res.error}`);
     const report = cleanReport(res.report) || cleanReport({ errors: [{ code: res.error || 'failed', detail: res.detail || null }] });
     const playtest = cleanSmall({ ok: res.ok === true, error: res.error, model: res.model, reason: res.modelReason }, PASS_KEYS);

@@ -564,6 +564,47 @@ function createClaudeAccounts(deps) {
   }
 
   /**
+   * Main only (src/claudeAuthRecheck.js): the accounts whose token was
+   * rejected, and when. Never carries a token.
+   * @returns {{id:string, label:string, since:number}[]}
+   */
+  function authFailedAccounts() {
+    refresh();
+    return state.accounts
+      .filter((a) => Number.isFinite(state.authFailed[a.id]))
+      .map((a) => ({ id: a.id, label: a.label, since: state.authFailed[a.id] }));
+  }
+
+  /**
+   * Main only: the env layer of account `id`'s own token, whatever the pick
+   * says - the re-check of a rejected token runs on exactly that token. {} for
+   * an unknown account. Never sent to the renderer.
+   * @param {string} id
+   */
+  function authLayerOf(id) {
+    refresh();
+    return authLayerFor({}, state.accounts.find((a) => a.id === id) || null);
+  }
+
+  /**
+   * Lifts only the rejected-token mark: an automatic re-check proved the token
+   * works again. A cooldown on the same account stays (unlike clearLimit).
+   * With `since`, only the mark set at that moment is lifted: a newer 401
+   * that landed while the re-check ran stays.
+   * @param {string} id
+   * @param {number} [since] the mark the re-check checked (authFailedAccounts().since)
+   * @returns {{ok:boolean, changed?:boolean, error?:string}}
+   */
+  function clearAuthFailed(id, since) {
+    refresh();
+    const mark = state.authFailed[id];
+    if (!Number.isFinite(mark) || (Number.isFinite(since) && mark !== since)) return { ok: true, changed: false };
+    const { [id]: _works, ...authFailed } = state.authFailed;
+    const res = save({ accounts: state.accounts, limits: state.limits, authFailed });
+    return res && res.ok === false ? res : { ...res, ok: true, changed: true };
+  }
+
+  /**
    * Marks account `id` as cooling down until `resetsAt` and reports where work
    * should continue. A later reset time than the one already stored wins
    * (a weekly wall outlasts a 5 h one).
@@ -659,7 +700,7 @@ function createClaudeAccounts(deps) {
 
   return {
     list, add, rename, remove, moveUp, moveToTop, setReserve, clearLimit, active, freeAccount, markLimited,
-    markAuthFailed, failoverActive, authLayer, usageTargets, setUsage,
+    markAuthFailed, authFailedAccounts, authLayerOf, clearAuthFailed, failoverActive, authLayer, usageTargets, setUsage,
   };
 }
 
