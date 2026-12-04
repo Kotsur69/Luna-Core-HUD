@@ -15,8 +15,9 @@ const { CARD_MODELS } = require('./workerModels');
 
 // A pin-board, not an issue tracker. Beyond this the widget stops being a
 // glanceable list, and the honest answer is that the work belongs somewhere
-// with a real tracker.
-const MAX_ITEMS = 100;
+// with a real tracker. 200: a Luna's Work project with a long backlog hit 100,
+// and the Critic's new cards were dropped (lunasworkCritic applyCards).
+const MAX_ITEMS = 200;
 // A to-do is often a whole pasted prompt, so the title cap is generous; it
 // still bounds one write. The renderer mirrors it (todocards.js).
 const MAX_TEXT_CHARS = 20000;
