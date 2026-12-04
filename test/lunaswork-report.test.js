@@ -323,7 +323,7 @@ async function runToPlateau(onRunEnd, opts = {}) {
       throw new Error('nothing to build in this run');
     },
     createAdapter: () => ({ evidenceDir: EVIDENCE, start: async () => ({ url: 'http://localhost:3000' }), stop: async () => {}, tools: () => ({}) }),
-    playtest: async (o) => ({ ok: true, model: 'sonnet', modelReason: 'exploratory pass', report: { mode: o.mode, findings: [], scores: [], journeys: [], screens: [] } }),
+    playtest: async (o) => ({ ok: true, model: 'sonnet', modelReason: 'exploratory pass', report: { mode: o.mode, findings: [], scores: [], journeys: [{ name: 'j', passed: true }], screens: [] } }),
     shipGate: () => ({ allPassed: false }),
     critic: opts.critic || (async () => ({
       ok: true, verdict: 'continue', model: 'sonnet', modelReason: 'regular iteration',

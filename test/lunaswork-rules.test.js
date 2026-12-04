@@ -308,6 +308,31 @@ test('playtestEnvironment: a healthy start is conclusive, game errors included',
   assert.equal(rules.playtestEnvironment(), null);
 });
 
+test('untouchedPlaytest: a pass with no journey and no screenshot never played the app (inconclusive, not 0)', () => {
+  const R = rules.ENVIRONMENT_REASONS;
+  // Run lwmx9g2oaj: an agy Playtester without the game tools answered ok with nothing played.
+  const empty = { journeys: [], screens: [], scores: [], checks: [{ card: 1, result: 'notRun', reason: 'tools not attached' }] };
+  const env = rules.untouchedPlaytest(empty);
+  assert.equal(env.reason, R.noPlay);
+  assert.match(env.detail, /no journey and no screenshot/);
+  assert.ok(rules.isInconclusive({ inconclusive: env }), 'a history record carrying it is inconclusive');
+});
+
+test('untouchedPlaytest: any journey or any screenshot is a real pass', () => {
+  assert.equal(rules.untouchedPlaytest({ journeys: [{ name: 'Start' }], screens: [] }), null);
+  assert.equal(rules.untouchedPlaytest({ journeys: [], screens: [{ file: 'a.png' }] }), null);
+  // Findings, scores, variant shots or an answered check are play too.
+  const none = { journeys: [], screens: [] };
+  assert.equal(rules.untouchedPlaytest({ ...none, findings: [{ title: 'Jump feels floaty' }] }), null);
+  assert.equal(rules.untouchedPlaytest({ ...none, scores: [{ criterion: 'loads', score: 5 }] }), null);
+  assert.equal(rules.untouchedPlaytest({ ...none, variantShots: [{ file: 'v.png' }] }), null);
+  assert.equal(rules.untouchedPlaytest({ ...none, checks: [{ card: 1, result: 'fail', reason: 'no hit flash' }] }), null);
+  assert.ok(rules.untouchedPlaytest({ ...none, checks: [{ card: 1, result: 'notRun', reason: 'no tools' }] }), 'only notRun answers: nothing played');
+  // No report at all is the failed-playtest path's, not this rule's.
+  assert.equal(rules.untouchedPlaytest(null), null);
+  assert.equal(rules.untouchedPlaytest({ errors: [{ code: 'badReport' }] }), null);
+});
+
 test('missingScriptWarnings: Unity\'s missing-script messages only, from entries or strings, capped', () => {
   const list = [
     MISSING,
