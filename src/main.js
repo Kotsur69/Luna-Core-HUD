@@ -109,6 +109,8 @@ const {
 // Claude account failover (src/claudeaccounts.js): several subscriptions, one
 // harness. The active account's token rides in every plain Claude launch.
 const { createClaudeAccounts, failoverEligible, usesOwnBackend, ACCOUNT_ENV } = require('./claudeaccounts');
+const { createAuthRecheck, PROBE_ARGS: AUTH_PROBE_ARGS, PROBE_PROMPT: AUTH_PROBE_PROMPT, PROBE_TIMEOUT_MS: AUTH_PROBE_TIMEOUT_MS } = require('./claudeAuthRecheck');
+const { execClaude } = require('./lunasworkCritic');
 const { registerClaudeAccountsIpc } = require('./claudeaccountsipc');
 // Per-account 5 h + weekly usage through usage-only logins (src/claudeaccountusage.js).
 const { createAccountUsage } = require('./claudeaccountusage');
@@ -444,6 +446,23 @@ const claudeAccounts = createClaudeAccounts({
   reserveLimits: (accounts, t) => reserveLimits(accounts, accountUsage.readings(), t),
 });
 setAccountLayer((env) => claudeAccounts.authLayer(env));
+// A 401-marked account is re-checked on its own token (2, 10, 30 min, then hourly)
+// and the mark lifted once it works - no "Token works again" click needed.
+const claudeAuthRecheck = createAuthRecheck({
+  accounts: claudeAccounts,
+  baseEnv: () => withClaudeOnPath({ ...process.env }),
+  // A fresh empty folder per probe: nothing planted in a shared temp dir (a CLAUDE.md) is read.
+  runProbe: async (_id, env) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'luna-auth-probe-'));
+    try {
+      return await execClaude({ args: [...AUTH_PROBE_ARGS], prompt: AUTH_PROBE_PROMPT, cwd, env, timeoutMs: AUTH_PROBE_TIMEOUT_MS });
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  log: (line) => console.info(line),
+});
+claudeAuthRecheck.start();
 // Usage-only logins per account; the watcher (startUsageWatcher) reads them.
 const accountUsage = createAccountUsage({
   accounts: claudeAccounts,

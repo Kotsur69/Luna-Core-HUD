@@ -110,6 +110,42 @@ test('markAuthFailed: every token dead -> no account, the default /login runs', 
   assert.equal(store.freeAccount(), null);
 });
 
+test('authFailedAccounts / authLayerOf / clearAuthFailed: what the automatic re-check needs', (t) => {
+  const { store, clock, cleanup } = makeStore();
+  t.after(cleanup);
+  const a = store.add('A', fakeToken('a')).id;
+  const b = store.add('B', fakeToken('b')).id;
+  assert.deepEqual(store.authFailedAccounts(), []);
+  store.markAuthFailed(a);
+  assert.deepEqual(store.authFailedAccounts(), [{ id: a, label: 'A', since: clock.now }]);
+  // The account's own token, even while it is marked and not the active one.
+  assert.deepEqual(store.authLayerOf(a), { CLAUDE_CODE_OAUTH_TOKEN: fakeToken('a'), [ACCOUNT_ENV]: a });
+  assert.deepEqual(store.authLayerOf('nope'), {});
+
+  // A cooldown on the same account survives: only the 401 mark is lifted.
+  store.markLimited(a, clock.now + 60_000);
+  assert.equal(store.clearAuthFailed(a).ok, true);
+  assert.deepEqual(store.authFailedAccounts(), []);
+  assert.equal(store.list().accounts[0].authFailed, false);
+  assert.ok(store.list().accounts[0].limitedUntil, 'the limit stays');
+  assert.equal(store.active().id, b);
+  assert.deepEqual(store.clearAuthFailed(a), { ok: true, changed: false }, 'clearing twice is fine');
+});
+
+test('clearAuthFailed(id, since): a newer 401 that landed during the re-check stays', (t) => {
+  const { store, clock, cleanup } = makeStore();
+  t.after(cleanup);
+  const a = store.add('A', fakeToken('a')).id;
+  store.markAuthFailed(a);
+  const checked = store.authFailedAccounts()[0].since;
+  clock.now += 30_000;
+  store.markAuthFailed(a);
+  assert.deepEqual(store.clearAuthFailed(a, checked), { ok: true, changed: false });
+  assert.equal(store.authFailedAccounts().length, 1);
+  assert.equal(store.clearAuthFailed(a, clock.now).changed, true);
+  assert.deepEqual(store.authFailedAccounts(), []);
+});
+
 function makeFailover(store, clock) {
   const launches = [];
   const sent = [];
