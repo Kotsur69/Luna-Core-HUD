@@ -267,6 +267,7 @@ module.exports = {
   agyServerName,
   intakeEntryFrom,
   readAgyConfig,
+  writeAgyConfig,
   addAgyServer,
   removeAgyServer,
   createAgyIntake,

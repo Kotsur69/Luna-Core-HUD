@@ -97,12 +97,14 @@ const { argsUseAgy, execAgy } = require('./agyexec');
 const { isAgyModel } = require('./workerModels');
 
 /**
- * What a Playtester on agy loses (the run log's model reason): the adapter's
- * MCP tools (unless agy's own MCP config has them) and the read sandbox that
- * keeps it out of the code and earlier scores - cwd is the evidence folder,
- * but agy may still read any absolute path.
+ * What a Playtester on agy runs with (the run log's model reason): the
+ * adapter's MCP tools reach it through agy's own MCP config for the call
+ * (src/agyCallServers.js), but there is no read sandbox that keeps it out of
+ * the code and earlier scores - cwd is the evidence folder, but agy may still
+ * read any absolute path. A pass that played nothing is inconclusive
+ * (lunasworkRules.untouchedPlaytest), never a 0.
  */
-const AGY_PLAYTEST_CAVEAT = 'on agy: no adapter MCP tools and no read sandbox (it may read the code)';
+const AGY_PLAYTEST_CAVEAT = 'on agy: adapter tools through agy\'s MCP config, no read sandbox (it may read the code)';
 
 const MODES = ['explore', 'shipConfirm', 'navigation'];
 // LW 2.25b: where the clickable prototype opens, relative to the app url.

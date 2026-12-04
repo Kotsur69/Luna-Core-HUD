@@ -73,6 +73,7 @@ const { clearLineSequence } = require('./shellClearLine');
 const { agyProfileId, agyEnv, isAgyProfile } = require('./agyprofile');
 const { createAgyModels, setSharedAgyModels } = require('./agymodels');
 const { createAgyIntake } = require('./agyintake');
+const { createAgyCallServers, setSharedAgyCallServers } = require('./agyCallServers');
 const { pickCodingProfileId, isCodingProfile } = require('./orchestraHybrid');
 const { poolOptions } = require('./orchestraPool');
 // Free God Mode v2 plan runs: the plan-worker lockdown and its profile.
@@ -1516,6 +1517,8 @@ function lunasworkAgyEnv() {
 // choices, and the check every such id passes before it reaches an agy argv.
 const agyModels = createAgyModels({ envOf: () => lunasworkAgyEnv(), log: (line) => console.info(line) });
 setSharedAgyModels(agyModels);
+// Luna's Work roles on agy get their --mcp-config servers through agy's own MCP config, per call.
+setSharedAgyCallServers(createAgyCallServers({ log: (line) => console.info(line) }));
 /** After start-up settles: read the list once so a resumed run's agy variant is checked against it. */
 const AGY_MODELS_WARMUP_MS = 30 * 1000;
 /** The pickers' `agy:models` reads spawn agy at most this often. */
