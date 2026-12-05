@@ -219,6 +219,35 @@ test('runAgyPrint: no --print (agy 1.5.12 takes the prompt as its value), prompt
   assert.match(f.detail, /exit 1/);
 });
 
+test('agyPrintArgs: allow rules become one --settings permissions.allow; only well-formed mcp(<server>/<tool>) rules pass', () => {
+  const args = agy.agyPrintArgs({
+    model: 'gemini-4-neon-high',
+    allow: ['mcp(luna-tools-c0ffee00-unity-game/game_state)', 'mcp(luna-tools-c0ffee00-unity-game/game_state)', 'command(rm -rf /)', 'mcp(a b/c)', 'mcp(x)', 42, null],
+  });
+  assert.deepEqual(args.slice(0, 2), ['--model', 'gemini-4-neon-high']);
+  assert.equal(args[2], '--settings');
+  assert.deepEqual(JSON.parse(args[3]), { permissions: { allow: ['mcp(luna-tools-c0ffee00-unity-game/game_state)'] } });
+  assert.equal(args.length, 4);
+  assert.deepEqual(agy.agyPrintArgs({ allow: ['command(dir)'] }), [], 'nothing usable: no --settings');
+});
+
+test('runAgyPrint: empty stdout with a reason on stderr is a failure carrying the reason; empty and silent stays ok', async () => {
+  const denied = (stderr) => (file, args, opts, done) => {
+    setImmediate(() => done(null, '', stderr));
+    return { stdin: { on() {}, end() {} } };
+  };
+  const res = await agy.runAgyPrint({ cwd: '.', env: {}, prompt: 'x', timeout: 1, execImpl: denied('jetski: no output produced - auto-denied') });
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'failed');
+  assert.match(res.detail, /auto-denied/);
+  // An edit job (the resolver) may legitimately print nothing, also next to a stderr warning.
+  assert.deepEqual(await agy.runAgyPrint({ cwd: '.', env: {}, prompt: 'x', timeout: 1, edits: true, execImpl: denied('') }), { ok: true, stdout: '' });
+  assert.deepEqual(
+    await agy.runAgyPrint({ cwd: '.', env: {}, prompt: 'x', timeout: 1, edits: true, execImpl: denied('A new agy version is available') }),
+    { ok: true, stdout: '' },
+  );
+});
+
 test('runPlanner agy: one headless agy call with the JSON contract in the prompt, parsed for validatePlan', async () => {
   const { calls, exec } = fakeExec({ stdout: `Sure.\n\`\`\`json\n${JSON.stringify(PLAN_JSON)}\n\`\`\`` });
   const res = await plan.runPlanner({ cwd: __dirname, env: { G: '1' }, openTodos: TODOS, planner: 'agy', model: 'sonnet', execImpl: exec });

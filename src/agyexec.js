@@ -20,6 +20,8 @@
 // An inline --mcp-config (the Playtester's app bridge, the Researcher's
 // browser) is written into agy's own MCP config for the length of the call
 // (src/agyCallServers.js) and named in the prompt; agy has no such flag.
+// The argv's --allowedTools on those servers become per-call allow rules
+// (`--settings`), since headless agy denies any MCP call it would have to ask about.
 // Everything else is Claude-only and dropped: the
 // tool allow / deny lists, --agent, --effort, the dollar cap.
 // So a read-only role on agy is read-only because agy's --print mode is not
@@ -35,7 +37,7 @@ const { runAgyPrint, agyJsonPrompt, extractJsonObject } = require('./orchestraAg
 const { AGY_MODEL } = require('./claudeModels');
 const { isAgyModel, agyModelIdOf } = require('./workerModels');
 const { sharedAgyModels } = require('./agymodels');
-const { serversFromArgs, sharedAgyCallServers, toolsNote } = require('./agyCallServers');
+const { serversFromArgs, sharedAgyCallServers, toolsNote, serverOfCallName } = require('./agyCallServers');
 
 /** Claude tools that write files: a call allowed any of them may edit on agy too. */
 const EDIT_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -81,6 +83,33 @@ function wantsEdits(args) {
     .map((t) => t.trim());
   if (tools.some((t) => EDIT_TOOLS.includes(t))) return true;
   return EDIT_MODES.includes(argValue(args, '--permission-mode')) || (Array.isArray(args) && args.includes('--dangerously-skip-permissions'));
+}
+
+/**
+ * agy permission rules for the argv's `--allowedTools` entries that name a
+ * tool (`mcp__<server>__<tool>`) on a server registered for this call:
+ * `mcp(<registered name>/<tool>)`. Headless agy cannot ask before an MCP call -
+ * it denies it and cancels the turn (run lwmx9lyg4j: no playtest ever ran).
+ * Built-in rules (Read(...)) and other servers' tools are left out.
+ * @param {string[]} args the Claude argv
+ * @param {string[]} names withServers' registered names
+ * @returns {string[]}
+ */
+function callAllowRules(args, names) {
+  const allowed = String(argValue(args, '--allowedTools') || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const rules = [];
+  for (const name of Array.isArray(names) ? names : []) {
+    const server = serverOfCallName(name);
+    if (!server) continue;
+    const prefix = `mcp__${server}__`;
+    for (const tool of allowed) {
+      if (tool.startsWith(prefix) && tool.length > prefix.length) rules.push(`mcp(${name}/${tool.slice(prefix.length)})`);
+    }
+  }
+  return rules;
 }
 
 /**
@@ -139,6 +168,8 @@ async function execAgy({ args, prompt, cwd, env, timeoutMs, execImpl, agyModels,
       timeout: timeoutMs,
       edits: wantsEdits(args),
       model,
+      // Malformed tool names are dropped by orchestraAgy's rule check.
+      allow: callAllowRules(args, names),
       prompt: schema ? agyJsonPrompt(text, schema) : text,
       ...(typeof execImpl === 'function' ? { execImpl } : {}),
     });

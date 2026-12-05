@@ -172,6 +172,125 @@ test('syncCheckout moves an editor-generated untracked .meta that the merge adds
   }
 });
 
+test('syncCheckout sets aside a scene the editor re-saved when the merge changes it too, then fast-forwards', async () => {
+  // Run lwmx9lyg4j: Unity re-serialized Dev_Sandbox.unity, every fast-forward
+  // was refused, and four iterations played a checkout 41 commits old.
+  const r = setupRepos();
+  try {
+    const rel = 'Assets/Dev_Sandbox.unity';
+    r.pushNewFileFromElsewhere(rel, 'scene: v1\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.writeFileSync(path.join(r.checkout, rel), 'scene: re-saved by the editor\n');
+    const merged = r.pushNewFileFromElsewhere(rel, 'scene: v2\n');
+    const wrapped = [];
+    const aroundChange = async (step) => {
+      // The local scene is set aside only inside the wrap (the editor is parked).
+      wrapped.push(read(path.join(r.checkout, rel)));
+      return step();
+    };
+    const res = await syncCheckout(r.checkout, { aroundChange });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(res.displaced, [rel]);
+    assert.deepEqual(wrapped, ['scene: re-saved by the editor\n']);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), merged);
+    assert.equal(read(path.join(r.checkout, rel)), 'scene: v2\n');
+    assert.equal(git(r.checkout, 'status', '--porcelain'), '', 'nothing left modified');
+    const kept = path.join(r.checkout, '.git', 'lunacore-displaced');
+    const stamps = fs.readdirSync(kept);
+    assert.equal(read(path.join(kept, stamps[0], rel)), 'scene: re-saved by the editor\n', 'the local copy is kept');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout puts set-aside files back when the fast-forward then fails, so the next sync is not wedged', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'Assets/Dev_Sandbox.unity';
+    r.pushNewFileFromElsewhere(rel, 'scene: v1\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.writeFileSync(path.join(r.checkout, rel), 'scene: re-saved by the editor\n');
+    r.pushNewFileFromElsewhere(rel, 'scene: v2\n');
+    const merged = r.pushNewFileFromElsewhere('notes.txt', 'theirs\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    // Something appears inside the wrap that makes `merge --ff-only` refuse.
+    const blocker = path.join(r.checkout, 'notes.txt');
+    const res = await syncCheckout(r.checkout, {
+      aroundChange: async (step) => {
+        fs.writeFileSync(blocker, 'mine\n');
+        return step();
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(read(path.join(r.checkout, rel)), 'scene: re-saved by the editor\n', 'the local scene is back in place');
+    // Not wedged: with the blocker gone the next sync goes through.
+    fs.rmSync(blocker);
+    const again = await syncCheckout(r.checkout);
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), merged);
+    assert.equal(read(path.join(r.checkout, rel)), 'scene: v2\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout restores set-aside paths literally: a [bracket] name is not a glob over other edited files', async () => {
+  const r = setupRepos();
+  try {
+    const odd = 'Assets/Foo[1].prefab';
+    const other = 'Assets/Foo1.prefab';
+    r.pushNewFileFromElsewhere(odd, 'odd: v1\n');
+    r.pushNewFileFromElsewhere(other, 'other: v1\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.writeFileSync(path.join(r.checkout, odd), 'odd: re-saved\n');
+    fs.writeFileSync(path.join(r.checkout, other), 'other: my edit\n');
+    // Only Foo[1].prefab is changed upstream; Foo1.prefab's local edit must survive untouched.
+    r.pushNewFileFromElsewhere(odd, 'odd: v2\n');
+    const res = await syncCheckout(r.checkout);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(res.displaced, [odd]);
+    assert.equal(read(path.join(r.checkout, other)), 'other: my edit\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout treats a locally deleted scene the merge changes as local work: refused, nothing moved', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'Assets/Dev_Sandbox.unity';
+    r.pushNewFileFromElsewhere(rel, 'scene: v1\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.rmSync(path.join(r.checkout, rel));
+    r.pushNewFileFromElsewhere(rel, 'scene: v2\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    const res = await syncCheckout(r.checkout);
+    assert.equal(res.ok, false);
+    assert.match(res.detail, /local changes in the way: Assets\/Dev_Sandbox\.unity/);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(fs.existsSync(path.join(r.checkout, '.git', 'lunacore-displaced')), false, 'nothing was moved');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout never sets aside a modified non-Unity file the merge changes: it names it and leaves the checkout', async () => {
+  const r = setupRepos();
+  try {
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'my local work\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    r.pushFromElsewhere('v2\n');
+    const res = await syncCheckout(r.checkout);
+    assert.equal(res.ok, false);
+    assert.match(res.detail, /no fast-forward: local changes in the way: app\.js/);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(read(path.join(r.checkout, 'app.js')), 'my local work\n');
+  } finally {
+    await r.done();
+  }
+});
+
 test('syncCheckout never moves an untracked non-.meta file the merge adds: it reports it and leaves the checkout', async () => {
   const r = setupRepos();
   try {

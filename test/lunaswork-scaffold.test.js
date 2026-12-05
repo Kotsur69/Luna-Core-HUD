@@ -187,7 +187,8 @@ test('seedScaffoldCards adds the template cards with real ats and dependsOn; a s
 test('seedScaffoldCards reports a failed write and a full list instead of throwing', () => {
   const failing = { read: () => [], write: () => false };
   assert.deepEqual(seedScaffoldCards(failing, { stack: 'python', runId: 'lwrun1', now: 1 }), { ok: false, error: 'could not save the to-do list' });
-  const full = memoryStore(Array.from({ length: 100 }, (_, i) => ({ text: `c${i}`, done: false, at: i + 1 })));
+  const { MAX_ITEMS } = require('../src/todo.js');
+  const full = memoryStore(Array.from({ length: MAX_ITEMS }, (_, i) => ({ text: `c${i}`, done: false, at: i + 1 })));
   assert.equal(seedScaffoldCards(full, { stack: 'python', runId: 'lwrun1', now: 1000 }).ok, false);
   assert.equal(seedScaffoldCards(memoryStore(), { stack: 'cobol', runId: 'lwrun1', now: 1 }).error, 'unknownStack');
 });

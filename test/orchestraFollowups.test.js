@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 
 const { handleRpc, IntakeServer } = require('../src/intake.js');
-const { normalizeTodo } = require('../src/todo.js');
+const { normalizeTodo, MAX_ITEMS } = require('../src/todo.js');
 const F = require('../src/orchestraFollowups.js');
 const L = require('../src/orchestraFollowupsLaunch.js');
 const { withTaskBrief } = require('../src/launch.js');
@@ -148,12 +148,13 @@ test('the per-run cap holds across packages', () => {
 
 test('follow-ups keep the last list slots free for the user', () => {
   const { channel } = newChannel();
-  const full = Array.from({ length: 80 }, (_v, i) => normalizeTodo({ text: `user ${i}`, done: false, at: i + 1 }));
+  const filled = MAX_ITEMS - F.LIST_HEADROOM;
+  const full = Array.from({ length: filled }, (_v, i) => normalizeTodo({ text: `user ${i}`, done: false, at: i + 1 }));
   const store = memoryStore(full);
   const res = addVia(channel, store, many(1, 'one more'));
   assert.equal(res.isError, true);
-  assert.match(res.text, /nearly full \(80 of 100\)/);
-  assert.equal(store.list.length, 80);
+  assert.match(res.text, new RegExp(`nearly full \\(${filled} of ${MAX_ITEMS}\\)`));
+  assert.equal(store.list.length, filled);
 });
 
 test('verify, files, model and effort never come from a God Mode session', () => {

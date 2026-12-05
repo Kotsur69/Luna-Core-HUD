@@ -555,7 +555,8 @@ test('steer validates project and text, then appends one steer card with a fresh
 });
 
 test('steer refuses a full list and reports a failed write', async () => {
-  const full = panelSetup({ list: Array.from({ length: 100 }, (_, i) => ({ text: `t${i}`, done: false, at: i })) });
+  const { MAX_ITEMS } = require('../src/todo.js');
+  const full = panelSetup({ list: Array.from({ length: MAX_ITEMS }, (_, i) => ({ text: `t${i}`, done: false, at: i })) });
   assert.deepEqual(await full.ipc.invoke('lunaswork:steer', { projectId: 'game', text: 'x' }), { ok: false, reason: 'list-full' });
   full.done();
   const broken = panelSetup({ write: () => false });

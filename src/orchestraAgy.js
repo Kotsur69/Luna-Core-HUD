@@ -52,6 +52,9 @@ const MAX_DETAIL_CHARS = 300;
 const DEFAULT_MAX_BUFFER = 20 * 1024 * 1024;
 /** agy's own limit wording is unknown; these are the common ones. */
 const LIMIT_RE = /\b(rate.?limit|quota|resource.?exhausted|429)\b/i;
+/** One agy permission rule for an MCP tool: `mcp(<server>/<tool>)` (agy 1.5.x settings.json syntax). */
+const MCP_ALLOW_RULE_RE = /^mcp\([A-Za-z0-9_-]{1,100}\/[A-Za-z0-9_-]{1,100}\)$/;
+const MAX_ALLOW_RULES = 64;
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const oneLine = (v, max = MAX_DETAIL_CHARS) =>
@@ -189,15 +192,34 @@ function runAgyVariants(plan, { workers, workerModel = null }) {
 }
 
 /**
- * argv of one headless agy call (never a shell string).
- * @param {{edits?:boolean, model?:string|null}} [opts]
- *   edits: auto-accept file edits (resolver, fix-up, worker jobs);
- *   model: an agy model id (`agy models`), already checked against the live list
+ * The agy permission rules a call may pre-approve: well-formed MCP tool rules
+ * only, deduplicated and capped. Never a command(...) rule or a whole server.
+ * @param {unknown} allow
  * @returns {string[]}
  */
-function agyPrintArgs({ edits = false, model = null } = {}) {
+function mcpAllowRules(allow) {
+  const rules = (Array.isArray(allow) ? allow : []).filter((r) => typeof r === 'string' && MCP_ALLOW_RULE_RE.test(r));
+  return [...new Set(rules)].slice(0, MAX_ALLOW_RULES);
+}
+
+/**
+ * argv of one headless agy call (never a shell string).
+ * @param {{edits?:boolean, model?:string|null, allow?:string[]}} [opts]
+ *   edits: auto-accept file edits (resolver, fix-up, worker jobs);
+ *   model: an agy model id (`agy models`), already checked against the live list;
+ *   allow: `mcp(<server>/<tool>)` rules to pre-approve for this call only
+ *   (`--settings`, never saved). Headless agy cannot ask, so an MCP tool
+ *   without a rule is denied and the whole turn is cancelled.
+ * @returns {string[]}
+ */
+function agyPrintArgs({ edits = false, model = null, allow = [] } = {}) {
+  const rules = mcpAllowRules(allow);
   // No --print: it would swallow the next token as the prompt (header).
-  return [...(edits ? AGY_EDIT_ARGS : []), ...(isAgyModelId(model) ? ['--model', model] : [])];
+  return [
+    ...(edits ? AGY_EDIT_ARGS : []),
+    ...(isAgyModelId(model) ? ['--model', model] : []),
+    ...(rules.length ? ['--settings', JSON.stringify({ permissions: { allow: rules } })] : []),
+  ];
 }
 
 /**
@@ -250,23 +272,29 @@ function parseAgyJson(stdout) {
 
 /**
  * One headless agy call in `cwd`, prompt on stdin (no `--print`). Always resolves.
+ * For a call that owes an answer (no edits), an exit 0 with empty stdout and
+ * a reason on stderr is a failure carrying that reason: agy does that when
+ * headless mode auto-denied a tool it needed.
  * @param {{cwd:string, env:object, prompt:string, timeout:number, edits?:boolean,
- *   model?:string|null, execImpl?:Function, maxBuffer?:number}} args
- *   model: an agy model id the caller checked against the live list (src/agymodels.js)
+ *   model?:string|null, allow?:string[], execImpl?:Function, maxBuffer?:number}} args
+ *   model: an agy model id the caller checked against the live list (src/agymodels.js);
+ *   allow: MCP tool rules pre-approved for this call (agyPrintArgs)
  * @returns {Promise<{ok:true, stdout:string}|{ok:false, error:'noAgy'|'timeout'|'limit'|'failed', detail?:string}>}
  */
-function runAgyPrint({ cwd, env, prompt, timeout, edits = false, model = null, execImpl = execFile, maxBuffer = DEFAULT_MAX_BUFFER }) {
+function runAgyPrint({ cwd, env, prompt, timeout, edits = false, model = null, allow = [], execImpl = execFile, maxBuffer = DEFAULT_MAX_BUFFER }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = execImpl(AGY_BIN, agyPrintArgs({ edits, model }), { cwd, env, timeout, maxBuffer, windowsHide: true }, (error, stdout, stderr) => {
+      child = execImpl(AGY_BIN, agyPrintArgs({ edits, model, allow }), { cwd, env, timeout, maxBuffer, windowsHide: true }, (error, stdout, stderr) => {
         if (error && error.code === 'ENOENT') return resolve({ ok: false, error: 'noAgy', detail: 'agy not found' });
         if (error && error.killed) return resolve({ ok: false, error: 'timeout' });
-        if (error) {
-          const detail = oneLine(stderr || error.message);
+        const out = String(stdout || '');
+        // Only a call that owes an answer: an edit job (the resolver) may print nothing next to a stderr warning.
+        if (error || (!edits && !out.trim() && String(stderr || '').trim())) {
+          const detail = oneLine(stderr || (error && error.message));
           return resolve({ ok: false, error: LIMIT_RE.test(detail) ? 'limit' : 'failed', detail });
         }
-        resolve({ ok: true, stdout: String(stdout || '') });
+        resolve({ ok: true, stdout: out });
       });
     } catch (err) {
       resolve({ ok: false, error: 'failed', detail: oneLine(err instanceof Error ? err.message : err) });

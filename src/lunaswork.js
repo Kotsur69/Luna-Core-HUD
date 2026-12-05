@@ -1256,7 +1256,7 @@ function createLunasWork(deps) {
       const res = await deps.syncCheckout(run.repoPath, { aroundChange });
       if (isObj(res) && res.ok === false) logEvent(`checkout not updated: ${String(res.detail || 'failed').slice(0, 200)}`);
       if (isObj(res) && res.ok === true && Array.isArray(res.displaced) && res.displaced.length) {
-        logEvent(`checkout updated; moved the editor's own untracked .meta aside (kept in .git/lunacore-displaced): ${res.displaced.slice(0, 5).join(', ').slice(0, 200)}`);
+        logEvent(`checkout updated; moved files the editor wrote on its own aside (kept in .git/lunacore-displaced): ${res.displaced.slice(0, 5).join(', ').slice(0, 200)}`);
       }
     } catch (err) {
       logEvent(`checkout not updated: ${errText(err).slice(0, 200)}`);
@@ -1342,7 +1342,8 @@ function createLunasWork(deps) {
       env = untouched;
       logEvent(`playtest inconclusive (${env.reason}): ${env.detail.slice(0, 150)} - no score, no rollback`);
     }
-    if (!res.ok) logEvent(`playtest failed: ${res.error}`);
+    // The detail (e.g. agy's own reason) belongs in the panel, not just the code.
+    if (!res.ok) logEvent(`playtest failed: ${res.error}${res.detail ? ` (${String(res.detail).slice(0, 200)})` : ''}`);
     const report = cleanReport(res.report) || cleanReport({ errors: [{ code: res.error || 'failed', detail: res.detail || null }] });
     const playtest = cleanSmall({ ok: res.ok === true, error: res.error, model: res.model, reason: res.modelReason }, PASS_KEYS);
     // B1: built cards close or reopen; B4: the cards that failed this iteration count.

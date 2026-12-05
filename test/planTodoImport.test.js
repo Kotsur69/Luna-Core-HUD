@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { importPlanTodos, planTag, planSlugOf, isSafeVerify } = require('../src/planTodoImport.js');
-const { normalizeTodos } = require('../src/todorows.js');
+const { normalizeTodos, MAX_ITEMS } = require('../src/todorows.js');
 
 const SLUG = 'blade-bullet-ab12cd';
 
@@ -75,10 +75,11 @@ test('the same task text under ANOTHER plan is a different to-do', () => {
 });
 
 test('the list cap is respected: what does not fit is counted as full', () => {
-  const list = Array.from({ length: 99 }, (_, i) => ({ text: `t${i}`, done: false, at: i }));
+  // One slot left under the cap (read from the store, so a cap change does not break this).
+  const list = Array.from({ length: MAX_ITEMS - 1 }, (_, i) => ({ text: `t${i}`, done: false, at: i }));
   const res = importPlanTodos(list, PLAN, { runSlug: SLUG, now: 1000 });
   assert.deepEqual([res.created, res.full], [1, 1]);
-  assert.equal(res.list.length, 100);
+  assert.equal(res.list.length, MAX_ITEMS);
 });
 
 test('an imported verify is only a backticked test command without shell syntax', () => {
