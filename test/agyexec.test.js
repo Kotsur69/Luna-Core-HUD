@@ -224,6 +224,45 @@ test('execAgy: the argv\'s --mcp-config servers are in agy\'s MCP config while a
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers, {}, 'removed once agy is done');
 });
 
+/** A call-server stand-in that "registers" each server under a fixed nonce, without touching a file. */
+const fakeCallServers = (nonce = 'c0ffee00') => ({
+  withServers: async (servers, fn) => fn(Object.keys(servers).map((n) => `luna-tools-${nonce}-${n}`)),
+});
+
+test("execAgy: the argv's allowed MCP tools on the call's servers are pre-approved with --settings (headless agy denies the rest)", async () => {
+  // Run lwmx9lyg4j: agy's print mode soft-denied the Playtester's first
+  // game_state call, cancelled the turn and printed nothing - four 0 scores, PLATEAU.
+  const { calls, execImpl } = fakeExec({ stdout: '{"verdict":"ship"}' });
+  const mcp = { mcpServers: { 'unity-game': { command: 'node', args: ['bridge.js'] } } };
+  const allowed = ['mcp__unity-game__game_state', 'mcp__unity-game__send_input', 'Read(./**)', 'mcp__other__tool', 'mcp__unity-game__bad name'];
+  await execAgy({
+    args: claudeArgs(['--mcp-config', JSON.stringify(mcp), '--allowedTools', allowed.join(',')]),
+    prompt: 'Play.', cwd: '/ev', env: AGY_ENV, timeoutMs: 1000, execImpl, callServers: fakeCallServers(),
+  });
+  const i = calls[0].args.indexOf('--settings');
+  assert.ok(i >= 0, JSON.stringify(calls[0].args));
+  assert.deepEqual(JSON.parse(calls[0].args[i + 1]), {
+    permissions: {
+      allow: ['mcp(luna-tools-c0ffee00-unity-game/game_state)', 'mcp(luna-tools-c0ffee00-unity-game/send_input)'],
+    },
+  }, 'only tools of the servers registered for this call, never other servers or non-MCP rules');
+});
+
+test('execAgy: no servers registered for the call -> no --settings at all', async () => {
+  const { calls, execImpl } = fakeExec({ stdout: 'done' });
+  await execAgy({ args: claudeArgs(['--allowedTools', 'mcp__unity-game__game_state']), prompt: 'x', cwd: '.', env: AGY_ENV, timeoutMs: 1, execImpl });
+  assert.equal(calls[0].args.includes('--settings'), false);
+});
+
+test("execAgy: agy's empty answer with its reason on stderr fails with that reason, never a silent badJson", async () => {
+  const stderr = 'jetski: no output produced — a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.';
+  const { execImpl } = fakeExec({ stdout: '', stderr });
+  const res = await execAgy({ args: claudeArgs(['--json-schema', JSON.stringify(SCHEMA)]), prompt: 'x', cwd: '/repo', env: AGY_ENV, timeoutMs: 1, execImpl });
+  assert.equal(res.error, 'failed');
+  assert.match(res.detail, /mcp" permission/);
+  assert.equal('stdout' in res, false);
+});
+
 test('execAgy: without a shared call-server instance nothing is written and the prompt is unchanged', async () => {
   const { calls, execImpl } = fakeExec({ stdout: 'done' });
   const mcp = { mcpServers: { 'unity-game': { command: 'node', args: ['bridge.js'] } } };

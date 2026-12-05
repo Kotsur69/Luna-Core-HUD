@@ -32,7 +32,9 @@
 //
 // Known limits, the same as agyintake's: the file is global, so another agy
 // session of this OS user sees the entries while a call runs; agy has no
-// per-call allow-list, so the user's own servers stay visible next to ours.
+// per-call server list, so the user's own servers stay visible next to ours.
+// Headless agy cannot ask before an MCP tool call, so execAgy pre-approves
+// the argv's allowed tools on these servers (serverOfCallName, `--settings`).
 // ============================================================================
 
 'use strict';
@@ -46,7 +48,7 @@ const CALL_SERVER_PREFIX = 'luna-tools-';
 const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const NONCE_RE = /^[0-9a-f]{8}$/;
 // Exactly the names register() writes: a user's own 'luna-tools-…' server is never swept.
-const OWNED_NAME_RE = /^luna-tools-[0-9a-f]{8}-[A-Za-z0-9_-]{1,40}$/;
+const OWNED_NAME_RE = /^luna-tools-[0-9a-f]{8}-([A-Za-z0-9_-]{1,40})$/;
 const MAX_SERVERS = 8;
 const MAX_ARGS = 64;
 const MAX_ARG_CHARS = 4096;
@@ -227,6 +229,12 @@ function createAgyCallServers({
   return { withServers };
 }
 
+/** The argv's server name behind one of register()'s names, else null. */
+function serverOfCallName(name) {
+  const m = typeof name === 'string' ? name.match(OWNED_NAME_RE) : null;
+  return m ? m[1] : null;
+}
+
 /** Off until main sets one: nothing is written, the call runs without the servers. */
 const OFF = Object.freeze({ withServers: async (_servers, fn) => fn([]) });
 let shared = null;
@@ -245,6 +253,7 @@ module.exports = {
   CALL_SERVER_PREFIX,
   serversFromArgs,
   toolsNote,
+  serverOfCallName,
   createAgyCallServers,
   sharedAgyCallServers,
   setSharedAgyCallServers,

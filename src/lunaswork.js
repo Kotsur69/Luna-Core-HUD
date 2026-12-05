@@ -1342,7 +1342,8 @@ function createLunasWork(deps) {
       env = untouched;
       logEvent(`playtest inconclusive (${env.reason}): ${env.detail.slice(0, 150)} - no score, no rollback`);
     }
-    if (!res.ok) logEvent(`playtest failed: ${res.error}`);
+    // The detail (e.g. agy's own reason) belongs in the panel, not just the code.
+    if (!res.ok) logEvent(`playtest failed: ${res.error}${res.detail ? ` (${String(res.detail).slice(0, 200)})` : ''}`);
     const report = cleanReport(res.report) || cleanReport({ errors: [{ code: res.error || 'failed', detail: res.detail || null }] });
     const playtest = cleanSmall({ ok: res.ok === true, error: res.error, model: res.model, reason: res.modelReason }, PASS_KEYS);
     // B1: built cards close or reopen; B4: the cards that failed this iteration count.
