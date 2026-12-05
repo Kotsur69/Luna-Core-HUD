@@ -40,6 +40,7 @@ const { validateProfile } = require('./lunasworkSettings');
 const { ENGINES, BASELINE_COMBO } = require('./lunasworkRules');
 const { createElectronAdapter } = require('./lunasworkElectron');
 const { createUnityAdapter } = require('./lunasworkUnity');
+const { answerEditorDialogs } = require('./lunasworkUnityDialogs');
 const { newToken, callControl } = require('../helpers/playtest-bridge/control');
 const { createMcpHttpClient } = require('../helpers/playtest-bridge/mcp-http');
 const { createPipelineClient } = require('../helpers/playtest-bridge/pipeline-http');
@@ -475,6 +476,8 @@ function createAdapter(name, opts = {}) {
     log: opts.log,
   };
   ctx.killTree = (pid) => killTree(pid, ctx);
+  // The unity adapter's stalled waits: answer the editor's known modal dialogs.
+  ctx.editorDialogs = opts.editorDialogs || ((dir) => answerEditorDialogs(dir, { exec: ctx.execFile, platform: ctx.platform, env: ctx.env }));
   return FACTORIES[name](ctx);
 }
 

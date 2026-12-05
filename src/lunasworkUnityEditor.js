@@ -47,6 +47,11 @@ const { consoleWindowOf } = require('../helpers/playtest-bridge/unityConsole');
 const { PIPELINE_ERROR, isTransientPipelineError, pipelineCommandDidNotRun } = require('../helpers/playtest-bridge/pipeline-http');
 
 const POLL_MS = 500;
+// A wait still stuck this long asks onStall whether a modal dialog blocks the
+// editor (src/lunasworkUnityDialogs.js), then again at most this often: each
+// check is one PowerShell process.
+const STALL_CHECK_AFTER_MS = 20 * 1000;
+const STALL_CHECK_EVERY_MS = 30 * 1000;
 // err.code of a wait that ran out of its deadline.
 const WAIT_TIMEOUT = 'LUNA_UNITY_WAIT_TIMEOUT';
 // The bounded wait for refresh + recompile + its domain reload + the compile
@@ -88,10 +93,23 @@ const seconds = (ms) => Math.round(ms / 1000);
 // ---- waits --------------------------------------------------------------------------
 
 /**
- * The adapter's two waits on one clock.
- * @param {{now:()=>number, sleep:(ms:number)=>Promise<unknown>}} clock
+ * The adapter's two waits on one clock. `onStall` (optional) runs while a
+ * wait is stuck (STALL_CHECK_AFTER_MS, then every STALL_CHECK_EVERY_MS): it
+ * may clear what blocks the editor, and its {note} - what still blocks it -
+ * goes into the timeout message.
+ * @param {{now:()=>number, sleep:(ms:number)=>Promise<unknown>,
+ *   onStall?:()=>Promise<{note:string|null}|null>}} clock
  */
-function createWaits({ now, sleep }) {
+function createWaits({ now, sleep, onStall = null }) {
+  async function checkStall() {
+    try {
+      const out = await onStall();
+      return isObj(out) && typeof out.note === 'string' && out.note ? out.note : null;
+    } catch (err) {
+      return `dialog check failed: ${errText(err)}`;
+    }
+  }
+
   /**
    * Polls `probe` until it returns true. A failure `retryable` accepts (by
    * default a transient Unity Pipeline failure: a domain reload) is retried
@@ -99,6 +117,8 @@ function createWaits({ now, sleep }) {
    */
   async function pollUntil(deadline, probe, timeoutMessage, retryable = isTransientPipelineError) {
     let last = null;
+    let stall = null;
+    let nextCheck = now() + STALL_CHECK_AFTER_MS;
     for (;;) {
       try {
         if (await probe()) return;
@@ -107,8 +127,13 @@ function createWaits({ now, sleep }) {
         if (!retryable(err)) throw err;
         last = err;
       }
+      if (typeof onStall === 'function' && now() >= nextCheck) {
+        stall = await checkStall();
+        nextCheck = now() + STALL_CHECK_EVERY_MS;
+      }
       if (now() >= deadline) {
-        throw Object.assign(new Error(last ? `${timeoutMessage} (last error: ${errText(last)})` : timeoutMessage), { code: WAIT_TIMEOUT });
+        const why = [last ? `last error: ${errText(last)}` : null, stall].filter(Boolean);
+        throw Object.assign(new Error(why.length ? `${timeoutMessage} (${why.join('; ')})` : timeoutMessage), { code: WAIT_TIMEOUT });
       }
       await sleep(POLL_MS);
     }
@@ -449,6 +474,8 @@ async function prepareEditor(io) {
 
 module.exports = {
   POLL_MS,
+  STALL_CHECK_AFTER_MS,
+  STALL_CHECK_EVERY_MS,
   WAIT_TIMEOUT,
   COMPILE_WAIT_MS,
   AUTO_TICK_SESSION,

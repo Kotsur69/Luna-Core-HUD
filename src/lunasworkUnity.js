@@ -80,6 +80,7 @@ const {
   isEnvironmentFailure, environmentFailureOf,
 } = require('./lunasworkUnityEditor');
 const { createEditorPark, PARK_SKIP } = require('./lunasworkEditorPark');
+const { stallOutcome } = require('./lunasworkUnityDialogs');
 const { openSceneInEditMode } = require('./lunasworkUnityPlayMode');
 
 // HTTP statuses that mean the editor did not let LunaCore in: not the driver's fault.
@@ -236,11 +237,12 @@ function writeEvidence(dir, file, value) {
  * @param {{projectDir:string, evidenceDir:string, now:()=>number, sleep:Function, nodeBinary:string,
  *   connectUnity:(url:string)=>{callTool:Function, close:Function},
  *   connectPipeline:(unityProjectDir:string)=>{exec:Function, close:Function},
- *   log?:(line:string)=>void}} ctx
+ *   editorDialogs?:(unityProjectDir:string)=>Promise<object>,
+ *   log?:(line:string)=>void}} ctx editorDialogs: answerEditorDialogs (src/lunasworkUnityDialogs.js)
  */
 function createUnityAdapter(ctx) {
   const log = ctx.log || (() => {});
-  const { pollUntil, act } = createWaits({ now: ctx.now, sleep: ctx.sleep });
+  const { pollUntil, act } = createWaits({ now: ctx.now, sleep: ctx.sleep, onStall: () => answerDialogs() });
   let profile = null;
   let target = null; // {transport, calls, invoke, connect, bridgeArgs, dir} of the profile's transport
   let mode = PLAYTEST_MODE.driver; // detected once by start(): the game's driver or the editor's built-ins
@@ -269,6 +271,19 @@ function createUnityAdapter(ctx) {
   const actions = (call) => playtestActions({ mode, transport: target.transport, call, sleep: ctx.sleep, fallback });
   /** The game's own `playtest state` answers (no driver, or a driver without it: built-in editor data). */
   const hasDriverState = () => mode === PLAYTEST_MODE.driver && !fallback.includes('state');
+
+  /**
+   * A stalled Pipeline wait: presses the known dialogs of this project's
+   * editor and names the others for the timeout message.
+   * @returns {Promise<{pressed:string[], note:string|null}|null>}
+   */
+  async function answerDialogs() {
+    if (!target || target.transport !== 'pipeline' || typeof ctx.editorDialogs !== 'function') return null;
+    const outcome = stallOutcome(await ctx.editorDialogs(target.dir));
+    for (const line of outcome.pressed) log(`[lunaswork] Unity: ${line}`);
+    if (outcome.note) log(`[lunaswork] Unity: ${outcome.note}`);
+    return outcome;
+  }
 
   /** One short connection to the editor around `fn`. */
   async function session(fn) {

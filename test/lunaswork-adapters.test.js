@@ -1458,6 +1458,39 @@ test('unity pipeline recompile: an editor that never comes back from its reload 
   assert.ok(world.logs.some((l) => /could not restore the Unity auto tick setting/.test(l)), world.logs.join('\n'));
 });
 
+test('unity pipeline recompile: an editor stuck behind a dialog - the stall check presses it and the playtest goes on', async () => {
+  const world = pipelineWorld({ compile: { polls: 1 } });
+  world.editor.busy = 1e9; // a modal dialog: nothing runs until it is answered
+  const asked = [];
+  world.opts.editorDialogs = async (dir) => {
+    asked.push(dir);
+    world.editor.busy = 0;
+    return { ok: true, editor: true, dialogs: [{ title: 'The open scene(s) have been modified externally', buttons: ['Reload', 'Ignore'], pressed: 'Reload' }] };
+  };
+  const adapter = A.createAdapter('unity', world.opts);
+  await adapter.start(pipelineProfile);
+
+  assert.deepEqual(asked, [path.resolve(world.opts.projectDir)], 'asked once, for this project\'s editor');
+  assert.ok(world.logs.some((l) => /Unity: pressed 'Reload' on the editor dialog 'The open scene\(s\) have been modified externally'/.test(l)), world.logs.join('\n'));
+  assert.equal(adapter.environmentFailure(), null);
+  assert.ok(world.editor.log.includes('editor.playmode start'));
+  await adapter.stop();
+});
+
+test('unity pipeline recompile: a dialog LunaCore does not answer is named in the editor-busy failure', async () => {
+  const world = pipelineWorld({ compile: { polls: 1 } });
+  world.editor.busy = 1e9;
+  world.opts.editorDialogs = async () => ({ ok: true, editor: true, dialogs: [{ title: 'Scene(s) Have Been Modified', buttons: ['Save', 'Cancel'], pressed: null }] });
+  const adapter = A.createAdapter('unity', world.opts);
+
+  await assert.rejects(adapter.start(pipelineProfile), (err) => {
+    assert.deepEqual([err.environment, err.reason], [true, 'editor-busy']);
+    assert.match(err.message, /the Unity editor shows a dialog LunaCore does not answer: 'Scene\(s\) Have Been Modified' \[Save \/ Cancel\]/);
+    return true;
+  });
+  assert.equal(world.editor.log.includes('editor.playmode start'), false);
+});
+
 test('unity pipeline recompile: busy answers before and during the compile are retried, not failures', async () => {
   const world = pipelineWorld({ compile: { polls: 1 } });
   world.editor.busy = 3; // the editor is settling when LunaCore arrives
