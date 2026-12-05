@@ -100,7 +100,7 @@ const TOOL_DEFS = {
     { name: 'game_state', description: "The game's JSON state snapshot from the PlaytestDriver (scene, player, score, UI...). A game without the driver answers with source \"unity-builtin\": the scene and the Player's Transform only.", inputSchema: obj({}) },
     {
       name: 'send_input',
-      description: `Scripted inputs through the PlaytestDriver, run in order. Step types: key {key, holdMs}, button {name, holdMs}, axis {name, value -1..1, holdMs}, click {x, y} (0..1 of the screen), ui {name} (click a UI element by its GameObject name), wait {ms}. Game step types: any other type the game's driver declares (game_state "stepTypes"), with number fields only, each within -${GAME_STEP_MAX_ABS}..${GAME_STEP_MAX_ABS}, e.g. {"type":"slowMotion", "scale":0.25, "durationMs":2000}. A game without the driver runs only key (Input System key names: Space, D, LeftArrow, Digit1) and wait steps. When the result lists warnings, mention them in your report.`,
+      description: `Scripted inputs through the PlaytestDriver, run in order. Step types: key {key, holdMs}, button {name, holdMs}, axis {name, value -1..1, holdMs} - each may add number fields its driver reads (e.g. button PerfectDodge timeoutMs, leadMs), click {x, y} (0..1 of the screen), ui {name} (click a UI element by its GameObject name), wait {ms}. Game step types: any other type the game's driver declares (game_state "stepTypes"), with number fields only, each within -${GAME_STEP_MAX_ABS}..${GAME_STEP_MAX_ABS}, e.g. {"type":"slowMotion", "scale":0.25, "durationMs":2000}. A game without the driver runs only key (Input System key names: Space, D, LeftArrow, Digit1) and wait steps. When the result lists warnings, mention them in your report.`,
       inputSchema: obj({
         steps: {
           type: 'array',
@@ -211,19 +211,27 @@ function burstOptions(raw) {
 }
 
 /**
- * A game-declared step: the type name and its number fields, nothing else.
- * A string, object, unbounded or non-finite field is refused, not dropped:
- * the driver would run the step without it.
+ * A step's fields beyond `known`, which the game's driver reads (a game step's
+ * own fields, or e.g. timeoutMs / leadMs / scale on a button step): numbers
+ * only, each within +-GAME_STEP_MAX_ABS, at most GAME_STEP_MAX_FIELDS. A
+ * string, object, unbounded or non-finite field is refused, not dropped: the
+ * driver would run the step without it. The driver refuses a field its step
+ * does not take, so nothing is guessed on either side.
  */
-function gameStep(raw, at) {
-  const fields = Object.entries(raw).filter(([field]) => field !== 'type');
-  if (fields.length > GAME_STEP_MAX_FIELDS) throw new ArgError(`${at}: a game step takes at most ${GAME_STEP_MAX_FIELDS} fields`);
-  const out = { type: raw.type };
+function numberFields(raw, at, known) {
+  const fields = Object.entries(raw).filter(([field]) => !known.includes(field));
+  if (fields.length > GAME_STEP_MAX_FIELDS) throw new ArgError(`${at}: a step takes at most ${GAME_STEP_MAX_FIELDS} extra fields`);
+  const out = {};
   for (const [field, value] of fields) {
     if (!GAME_STEP_FIELD_RE.test(field) || RESERVED_FIELDS.has(field)) throw new ArgError(`${at}: field '${field.slice(0, 40)}' is not a plain name`);
     out[field] = num(value, `${at} ${field}`, -GAME_STEP_MAX_ABS, GAME_STEP_MAX_ABS);
   }
   return out;
+}
+
+/** A game-declared step: the type name and its number fields, nothing else. */
+function gameStep(raw, at) {
+  return { type: raw.type, ...numberFields(raw, at, ['type']) };
 }
 
 function inputStep(raw, i) {
@@ -239,13 +247,15 @@ function inputStep(raw, i) {
     if (!UNITY_NAME_RE.test(s)) throw new ArgError(`${at}: ${field} has characters a Unity input name cannot`);
     return s;
   };
+  // A held input may carry the driver's own number fields (PerfectDodge timeoutMs).
+  const extra = (known) => numberFields(raw, at, ['type', 'holdMs', ...known]);
   switch (raw.type) {
     case 'key':
-      return drop({ type: 'key', key: unityName(raw.key, 'key'), holdMs: hold() });
+      return drop({ type: 'key', key: unityName(raw.key, 'key'), holdMs: hold(), ...extra(['key']) });
     case 'button':
-      return drop({ type: 'button', name: unityName(raw.name, 'name'), holdMs: hold() });
+      return drop({ type: 'button', name: unityName(raw.name, 'name'), holdMs: hold(), ...extra(['name']) });
     case 'axis':
-      return drop({ type: 'axis', name: unityName(raw.name, 'name'), value: num(raw.value, `${at} value`, -1, 1), holdMs: hold() });
+      return drop({ type: 'axis', name: unityName(raw.name, 'name'), value: num(raw.value, `${at} value`, -1, 1), holdMs: hold(), ...extra(['name', 'value']) });
     case 'click':
       return { type: 'click', x: num(raw.x, `${at} x`, 0, 1), y: num(raw.y, `${at} y`, 0, 1) };
     case 'ui':

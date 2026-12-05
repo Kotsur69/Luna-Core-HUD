@@ -981,6 +981,36 @@ test('checkArgs: a game step type (slowMotion) passes with bounded number fields
   assert.deepEqual(def.inputSchema.properties.steps.items.additionalProperties, { type: 'number' });
 });
 
+// Run lwmxazvgyn: a PerfectDodge button step with timeoutMs 2000 reached the
+// driver without it and waited out the driver's 4 s default instead.
+test('checkArgs: key, button and axis steps keep the driver\'s own number fields (PerfectDodge timeoutMs)', () => {
+  const steps = [
+    { type: 'button', name: 'PerfectDodge', holdMs: 50, timeoutMs: 2000, leadMs: 20 },
+    { type: 'button', name: 'SlowMotion', holdMs: 1500, scale: 0.25 },
+    { type: 'axis', name: 'Horizontal', value: 1, holdMs: 300, ramp: 0.5 },
+    { type: 'key', key: 'Space', holdMs: 100 },
+  ];
+  assert.deepEqual(T.checkArgs('unity', 'send_input', { steps }), { ok: true, args: { steps } });
+
+  const many = Object.fromEntries(Array.from({ length: T.GAME_STEP_MAX_FIELDS + 1 }, (_, i) => [`f${i}`, i]));
+  const refused = [
+    { type: 'button', name: 'PerfectDodge', timeoutMs: 'soon' }, // refused, not dropped: the driver would run without it
+    { type: 'button', name: 'PerfectDodge', note: 'try 2' },
+    { type: 'button', name: 'PerfectDodge', timeoutMs: 1e9 },
+    { type: 'button', name: 'PerfectDodge', timeoutMs: NaN },
+    { type: 'button', name: 'PerfectDodge', 'lead-ms': 20 },
+    { type: 'button', name: 'PerfectDodge', toString: 1 },
+    { type: 'key', key: 'Space', ...many },
+    { type: 'axis', name: 'Horizontal', value: 1, extra: { x: 1 } },
+  ];
+  for (const step of refused) {
+    const res = T.checkArgs('unity', 'send_input', { steps: [step] });
+    assert.equal(res.ok, false, JSON.stringify(step));
+  }
+  const def = T.TOOL_DEFS.unity.find((t) => t.name === 'send_input');
+  assert.match(def.description, /timeoutMs/, 'the Playtester is told extra number fields reach the driver');
+});
+
 test('the PlaytestDriver contract describes game step types, slowMotion and the dialect fallback', () => {
   const { PLAYTEST_CONTRACT } = require('../helpers/playtest-bridge/unityContract.js');
   assert.match(PLAYTEST_CONTRACT, /"type":"slowMotion", "scale": 0\.05\.\.1, "durationMs": 0\.\.15000/);
