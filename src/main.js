@@ -2798,6 +2798,16 @@ function reloadProjects() {
  * to activeProfile from profiles.json.
  */
 function startActiveProfile() {
+  loadActiveProfile();
+  createSession();
+}
+
+/**
+ * Loads `profiles` and picks `activeProfileId` (no tab). Also run before a
+ * Luna's Work run resumes at boot: its build needs a real Claude profile, and
+ * an empty list refused it with noClaudeProfile (test/main-boot-order.test.js).
+ */
+function loadActiveProfile() {
   const loaded = loadProfiles();
   profiles = loaded.profiles;
   const remembered = readUiPrefs().profile;
@@ -2806,7 +2816,6 @@ function startActiveProfile() {
     getProfile(profiles, loaded.activeProfile) ||
     profiles[0];
   if (profile) activeProfileId = profile.id;
-  createSession();
 }
 
 // ---- Passive Observer: localhost ports (7B) ---------------------------------
@@ -4872,6 +4881,8 @@ app.whenReady().then(() => {
   // The machine guard follows it (attached first, so it sees the resume).
   if (!probing) {
     lunasworkMachine.attach();
+    // The tab profiles first: a resumed build checks for a real Claude profile at once.
+    loadActiveProfile();
     lunaswork.resume();
     lunasworkMachine.reconcile();
   }
