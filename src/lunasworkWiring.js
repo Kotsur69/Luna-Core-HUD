@@ -63,6 +63,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 const lunasworkStore = require('./lunasworkStore');
 const settingsStore = require('./lunasworkSettings');
@@ -133,7 +134,9 @@ function git(cwd, args) {
 
 /**
  * Fast-forwards the project checkout to what God Mode merged on origin.
- * Only a fast-forward: local work is never merged over or thrown away.
+ * Only a fast-forward: local work is never merged over or thrown away. Files
+ * the Unity editor wrote on its own (an untracked .meta, a re-saved scene the
+ * merge also changes) are moved into .git/lunacore-displaced first.
  * `aroundChange` wraps the fast-forward itself, and only when it will move
  * HEAD (the Unity editor is parked around it, src/lunasworkEditorPark.js):
  * nothing new on origin, or a diverged checkout, never reaches it.
@@ -158,14 +161,31 @@ async function syncCheckout(repoPath, opts = {}) {
   if (notMeta.length) {
     return { ok: false, detail: `no fast-forward: untracked files in the way: ${notMeta.slice(0, MAX_LISTED_PATHS).join(', ')}` };
   }
+  const changed = await changedInTheWay(repoPath);
+  if (!changed.ok) return { ok: false, detail: `no fast-forward: ${changed.err}` };
+  // Only a modified editor file is set aside; anything else (added, deleted, any other file) is someone's work.
+  const editorCopies = changed.modified.filter(isEditorSerialized);
+  const ownWork = [...changed.modified.filter((p) => !isEditorSerialized(p)), ...changed.other];
+  if (ownWork.length) {
+    return { ok: false, detail: `no fast-forward: local changes in the way: ${ownWork.slice(0, MAX_LISTED_PATHS).join(', ')}` };
+  }
   const around = typeof opts.aroundChange === 'function' ? opts.aroundChange : (step) => step();
   let displaced = [];
   const merged = await around(async () => {
-    // Inside the wrap: the parked editor cannot regenerate the .meta between the move and the merge.
-    const moved = await displaceFiles(repoPath, inTheWay.paths);
-    if (!moved.ok) return moved;
+    // Inside the wrap: the parked editor cannot regenerate or re-save a file between the move and the merge.
+    const moved = await displaceFiles(repoPath, [...inTheWay.paths, ...editorCopies]);
+    const undo = (failed) => ({ ok: false, err: `${failed.err}${putBack(repoPath, moved)}` });
+    if (!moved.ok) return undo(moved);
+    // A moved tracked file reads as deleted: put HEAD's copy back so the fast-forward can update it.
+    // Literal pathspecs: a Unity name like Foo[1].prefab must never glob over other edited files.
+    if (editorCopies.length) {
+      const restored = await git(repoPath, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...editorCopies]);
+      if (!restored.ok) return undo(restored);
+    }
+    const ff = await git(repoPath, ['merge', '--ff-only', 'FETCH_HEAD']);
+    if (!ff.ok) return undo(ff);
     displaced = moved.paths;
-    return git(repoPath, ['merge', '--ff-only', 'FETCH_HEAD']);
+    return ff;
   });
   if (!merged.ok) return { ok: false, detail: `no fast-forward: ${merged.err}` };
   return displaced.length ? { ok: true, displaced } : { ok: true };
@@ -182,6 +202,39 @@ const MAX_LISTED_PATHS = 5;
  * one wins.
  */
 const isUnityMeta = (rel) => rel.endsWith('.meta');
+
+/**
+ * A Unity YAML file the live editor re-saves on its own (a scene, prefab,
+ * asset or .meta): new fileIDs, reordered objects, no edit by anyone. When
+ * the merge changes it too, the editor's copy is set aside like a .meta
+ * (kept, never deleted) instead of blocking every later fast-forward
+ * (run lwmx9lyg4j: four iterations played a checkout 41 commits old).
+ */
+const EDITOR_SERIALIZED_RE = /\.(unity|prefab|asset|meta)$/i;
+const isEditorSerialized = (rel) => EDITOR_SERIALIZED_RE.test(rel);
+
+const nulList = (out) => out.split('\0').filter(Boolean);
+
+/**
+ * Tracked paths changed in the checkout (staged or not) that FETCH_HEAD also
+ * changes: the ones `git merge --ff-only` refuses to overwrite. `modified`
+ * holds plain content changes; `other` added, deleted or type-changed paths
+ * (a symlink swap included), which are never set aside.
+ * @returns {Promise<{ok:true, modified:string[], other:string[]}|{ok:false, err:string}>}
+ */
+async function changedInTheWay(repoPath) {
+  const local = await git(repoPath, ['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
+  if (!local.ok) return { ok: false, err: `diff failed: ${local.err}` };
+  const localSet = new Set(nulList(local.out));
+  if (!localSet.size) return { ok: true, modified: [], other: [] };
+  const plain = await git(repoPath, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=M', 'HEAD']);
+  if (!plain.ok) return { ok: false, err: `diff failed: ${plain.err}` };
+  const plainSet = new Set(nulList(plain.out));
+  const incoming = await git(repoPath, ['diff', '--name-only', '-z', '--no-renames', 'HEAD', 'FETCH_HEAD']);
+  if (!incoming.ok) return { ok: false, err: `diff failed: ${incoming.err}` };
+  const both = nulList(incoming.out).filter((p) => localSet.has(p));
+  return { ok: true, modified: both.filter((p) => plainSet.has(p)), other: both.filter((p) => !plainSet.has(p)) };
+}
 
 /**
  * Untracked, not ignored files in the checkout that FETCH_HEAD adds, the ones
@@ -207,23 +260,47 @@ async function displaceFiles(repoPath, paths) {
   if (!paths.length) return { ok: true, paths: [] };
   const gitDir = await git(repoPath, ['rev-parse', '--absolute-git-dir']);
   if (!gitDir.ok || !gitDir.out) return { ok: false, err: `git dir not found: ${gitDir.err}` };
-  const target = path.join(gitDir.out, 'lunacore-displaced', String(Date.now()));
+  // A random suffix: two syncs in the same millisecond never share a folder.
+  const target = path.join(gitDir.out, 'lunacore-displaced', `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
   const root = path.resolve(repoPath);
   const moved = [];
   for (const rel of paths) {
     const from = path.resolve(root, rel);
     // Paths come from git, but never move anything outside the checkout.
-    if (!from.startsWith(root + path.sep)) return { ok: false, err: `refused path outside the checkout: ${rel}` };
+    if (!from.startsWith(root + path.sep)) return { ok: false, err: `refused path outside the checkout: ${rel}`, paths: moved, target };
     try {
       const to = path.join(target, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.renameSync(from, to);
       moved.push(rel);
     } catch (err) {
-      return { ok: false, err: `could not move ${rel} aside: ${err.message}` };
+      return { ok: false, err: `could not move ${rel} aside: ${err.message}`, paths: moved, target };
     }
   }
-  return { ok: true, paths: moved };
+  return { ok: true, paths: moved, target };
+}
+
+/**
+ * After a failed sync: every file displaceFiles moved goes back where it was
+ * (over HEAD's restored copy), so the next sync starts from the same state
+ * instead of finding tracked files missing.
+ * @param {string} repoPath
+ * @param {{paths?:string[], target?:string}} moved displaceFiles' result
+ * @returns {string} '' when all went back, else a note naming where the rest are kept
+ */
+function putBack(repoPath, moved) {
+  const paths = Array.isArray(moved && moved.paths) ? moved.paths : [];
+  if (!paths.length || !moved.target) return '';
+  const root = path.resolve(repoPath);
+  const stuck = [];
+  for (const rel of paths) {
+    try {
+      fs.renameSync(path.join(moved.target, rel), path.resolve(root, rel));
+    } catch {
+      stuck.push(rel);
+    }
+  }
+  return stuck.length ? `; not put back (kept in ${moved.target}): ${stuck.slice(0, MAX_LISTED_PATHS).join(', ')}` : '';
 }
 
 /**
