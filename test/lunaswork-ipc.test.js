@@ -692,6 +692,37 @@ test('handOver / handBack pass only the run id; the answer carries the public st
   broken.done();
 });
 
+test('resumeNow: registered only with a controller that has it, run id checked, public status only', async () => {
+  const bare = setup({ controller: fakeController() });
+  assert.equal(bare.ipc.channels().includes('lunaswork:resumeNow'), false);
+  bare.done();
+
+  const calls = [];
+  const controller = {
+    ...fakeController(),
+    resumeNow: (payload) => (calls.push(payload), { ok: true, status: { active: true, runId: 'lwabc123', waitUntil: null, evidenceDir: 'C:/secret' } }),
+  };
+  const s = setup({ controller });
+  for (const req of ['lwabc', 7, [], { runId: '../x' }, { runId: 'lwa', waitReason: 'limit' }]) {
+    assert.deepEqual(await s.ipc.invoke('lunaswork:resumeNow', req), { ok: false, reason: 'bad-run' }, JSON.stringify(req));
+  }
+  assert.equal(calls.length, 0, 'a malformed payload never reaches the controller');
+  const res = await s.ipc.invoke('lunaswork:resumeNow', { runId: 'lwabc123' });
+  assert.equal(res.ok, true);
+  assert.equal('evidenceDir' in res.status, false, 'the evidence folder never leaves main');
+  assert.deepEqual(calls, [{ runId: 'lwabc123' }]);
+  s.done();
+
+  const untrusted = setup({ controller, extra: { isTrustedSender: () => false } });
+  assert.deepEqual(await untrusted.ipc.invoke('lunaswork:resumeNow', { runId: 'lwabc123' }), { ok: false, reason: 'untrusted' });
+  assert.equal(calls.length, 1, 'another window never reaches the controller');
+  untrusted.done();
+
+  const broken = setup({ controller: { ...fakeController(), resumeNow: () => { throw new Error('boom'); } } });
+  assert.deepEqual(await broken.ipc.invoke('lunaswork:resumeNow'), { ok: false, reason: 'failed' });
+  broken.done();
+});
+
 test('publicStatus: the wheel only from its known states, handedAt only as a time; the wheel event is pushed', () => {
   const base = { runId: 'lwabc123', active: true };
   assert.equal(publicStatus({ ...base, wheel: 'handed', handedAt: 5 }, () => true).wheel, 'handed');

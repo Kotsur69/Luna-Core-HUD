@@ -21,6 +21,11 @@
 // lunaswork:handBack       {runId?} -> {ok, status} | {ok:false, reason, message?}
 //                          "Hand me the wheel" (C11); runId, when sent, must
 //                          be the current run's - a stale panel is refused
+// lunaswork:resumeNow      {runId?} -> {ok, status} | {ok:false, reason, message?}
+//                          "Resume now": a tool-down, error or God Mode busy
+//                          wait ends early (never a decision or usage-limit
+//                          wait); same runId check as the wheel; only the
+//                          main window (isTrustedSender) may send it
 // lunaswork:dashboard     (no payload) -> {ok, dashboard} | {ok:false, reason}
 //                          the current run for the HUD dashboard (LW 2.17a,
 //                          lunasworkDashboardView.dashboardView); null without a run
@@ -361,7 +366,7 @@ function registerLunasworkIpc(deps) {
 
   if (controller) {
     const isKnownProject = (id) => !!projectOf({ projectId: id });
-    registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, now });
+    registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, isTrustedSender, now });
     // The phone's two run inputs, from the HUD too (PC first).
     registerRunInputIpc({ ipcMain, controller, isKnownProject, confirmAnswer, isTrustedSender, now });
   }
@@ -418,7 +423,7 @@ function registerAskIpc(ipcMain, ask) {
 const ASK_HISTORY_SHOWN = 10;
 
 /** start / stop / status / steer / evidence of a run (src/lunaswork.js), and its event push. */
-function registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, now }) {
+function registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, isTrustedSender, now }) {
   // Whatever the controller answers, the renderer only sees the public status.
   const withPublicStatus = (res) =>
     isObject(res) && res.status !== undefined ? { ...res, status: publicStatus(res.status, isKnownProject) } : res;
@@ -464,6 +469,21 @@ function registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, 
       return { ok: false, reason: 'failed' };
     }
   });
+
+  // "Resume now": ends a skippable wait early. Only {runId?}, only from the main window.
+  if (typeof controller.resumeNow === 'function') {
+    ipcMain.handle('lunaswork:resumeNow', (event, req) => {
+      try {
+        if (typeof isTrustedSender === 'function' && isTrustedSender(event) !== true) return { ok: false, reason: 'untrusted' };
+        const payload = parseWheelRequest(req);
+        if (!payload) return { ok: false, reason: 'bad-run' };
+        return withPublicStatus(controller.resumeNow(payload));
+      } catch (err) {
+        console.error('[lunaswork] resumeNow failed:', err && err.message);
+        return { ok: false, reason: 'failed' };
+      }
+    });
+  }
 
   // "Hand me the wheel" (C11): pause after the iteration / hand back.
   for (const [channel, method] of [['lunaswork:handOver', 'handOver'], ['lunaswork:handBack', 'handBack']]) {
