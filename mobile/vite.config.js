@@ -1,12 +1,14 @@
 // LunaCore phone companion (docs/done_docs/DONE_CLOUD_SYNC_PLAN.md phase 4).
 // It shares validators and maths with the desktop app straight from ../src.
 // Those files are CommonJS outside this root, so the commonjs plugin has to
-// be told to convert them - by default it only converts node_modules.
+// be told to convert them - by default it only converts node_modules. A file
+// missing here ships a raw require() and the app dies at startup;
+// test/mobile-shared-cjs.test.js walks the phone's imports and names any gap.
 import { readFileSync } from 'node:fs';
 import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const SHARED = /[\\/]src[\\/](cloudrows|missionledger(sync|calc)|missionnewsrows|missionweather|ratecalc|lifeyaziopeers|usagesnapshot|repossnapshot|godmodesnapshot|godmodeneeds|lunasworkDecisions|lunasworkFeedback|lunasworkAskModel|lunasworkWheel|lunasworksnapshot|hostcanon|hostsnapshot|hostevents|hostscrub|todorows|efforts|lifebudget[a-z]*)\.js$/;
+const SHARED = /[\\/]src[\\/](cloudrows|missionledger(sync|calc)|missionnewsrows|missionweather|ratecalc|lifeyaziopeers|usagesnapshot|repossnapshot|godmodesnapshot|godmodeneeds|orchestraPoolSummary|orchestraRescue|orchestraPool|orchestraPoolEffort|lunasworkDecisions|lunasworkFeedback|lunasworkAskModel|lunasworkWheel|lunasworksnapshot|hostcanon|hostsnapshot|hostevents|hostscrub|todorows|efforts|lifebudget[a-z]*)\.js$/;
 const SUPABASE_RE = /^https:\/\/[a-z0-9-]{1,63}\.supabase\.co$/;
 
 /**
