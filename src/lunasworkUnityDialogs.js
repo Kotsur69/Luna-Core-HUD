@@ -9,9 +9,12 @@
 // still can: run lwmxaxnjmt lost two 30-minute retries to it.
 //
 // answerEditorDialogs(unityProjectDir) is the backstop a stalled wait calls
-// (createWaits onStall, src/lunasworkUnityEditor.js). One PowerShell process:
-//   1. finds the Unity.exe whose -projectpath is this project (another
-//      project's editor is never touched)
+// (createWaits onStall, src/lunasworkUnityEditor.js) for the main checkout's
+// editor, and the sweep that runs on a timer during a Unity run for the God
+// Mode worktree editors only (src/lunasworkDialogSweep.js: the scene worker's
+// own editor gets the same dialog when its scene is rebuilt on disk). One PowerShell process:
+//   1. finds the Unity.exe whose -projectpath is this project, or a project
+//      under one of the given worktree roots (any other editor is never touched)
 //   2. lists that editor's visible dialog windows (class #32770): title and
 //      button labels
 //   3. presses the button KNOWN_DIALOGS names for a dialog whose title it
@@ -34,7 +37,10 @@ const MAX_DIALOGS = 5;
 const MAX_BUTTONS = 6;
 const MAX_TEXT = 120;
 const PROJECT_ENV = 'LUNA_UNITY_PROJECT_DIR';
+const ROOTS_ENV = 'LUNA_UNITY_PROJECT_ROOTS';
 const PRESS_ENV = 'LUNA_UNITY_DIALOG_PRESS';
+const MAX_ROOTS = 4;
+const MAX_PATH_CHARS = 1024;
 const NO_EDITOR = 'NOEDITOR';
 
 /**
@@ -53,6 +59,28 @@ const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 # Plain text on stderr: with -EncodedCommand PowerShell would otherwise write the error as CLIXML.
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+# A path that does not resolve is null: it matches nothing.
+function Get-LunaFullPath([string]$p) {
+  try { return [IO.Path]::GetFullPath($p).TrimEnd('\', '/') } catch { return $null }
+}
+$want = Get-LunaFullPath $env:LUNA_UNITY_PROJECT_DIR
+$roots = @(([string]$env:LUNA_UNITY_PROJECT_ROOTS).Split([char]10) | Where-Object { $_ } | ForEach-Object { Get-LunaFullPath $_ } | Where-Object { $_ })
+$pids = @()
+foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Unity.exe'")) {
+  $m = [regex]::Match([string]$p.CommandLine, '(?i)-projectpath\s+(?:"([^"]+)"|(\S+))')
+  if (-not $m.Success) { continue }
+  $dir = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+  # A relative -projectpath would resolve against this script's folder, not Unity's: skipped.
+  if (-not [IO.Path]::IsPathRooted($dir)) { continue }
+  $full = Get-LunaFullPath $dir
+  if (-not $full) { continue }
+  # This project, or a project anywhere under one of the worktree roots (God Mode worktrees).
+  $hit = $want -and ($full -ieq $want)
+  foreach ($r in $roots) { if ($full.StartsWith($r + '\', [StringComparison]::OrdinalIgnoreCase)) { $hit = $true } }
+  if ($hit) { $pids += [int]$p.ProcessId }
+}
+# Before Add-Type: a sweep with no matching editor never pays for the C# compile.
+if ($pids.Count -eq 0) { 'NOEDITOR'; return }
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -117,18 +145,6 @@ public static class LunaUnityDialogs {
   }
 }
 '@
-$want = [IO.Path]::GetFullPath($env:LUNA_UNITY_PROJECT_DIR).TrimEnd('\', '/')
-$pids = @()
-foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Unity.exe'")) {
-  $m = [regex]::Match([string]$p.CommandLine, '(?i)-projectpath\s+(?:"([^"]+)"|(\S+))')
-  if (-not $m.Success) { continue }
-  $dir = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
-  $full = $null
-  # A -projectpath that does not resolve is not this project: skipped.
-  try { $full = [IO.Path]::GetFullPath($dir).TrimEnd('\', '/') } catch { $full = $null }
-  if ($full -and $full -ieq $want) { $pids += [int]$p.ProcessId }
-}
-if ($pids.Count -eq 0) { 'NOEDITOR'; return }
 $rules = @(([string]$env:LUNA_UNITY_DIALOG_PRESS).Split([char]10) | Where-Object { $_ })
 [LunaUnityDialogs]::Scan([int[]]$pids, [string[]]$rules)
 `;
@@ -178,25 +194,36 @@ function stallOutcome(res) {
   return { pressed, note };
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\x00-\x1f\x7f]/;
+const goodDir = (p) => typeof p === 'string' && path.isAbsolute(p) && p.length <= MAX_PATH_CHARS && !CONTROL_RE.test(p);
+// A drive root as a worktree root would match every editor on the drive.
+const goodRoot = (p) => goodDir(p) && path.resolve(p) !== path.parse(path.resolve(p)).root;
+
 /**
- * Finds the dialogs of the Unity editor that has `unityProjectDir` open and
+ * Finds the dialogs of the Unity editors that have `unityProjectDir` open, or
+ * any project under one of `deps.roots` (the repo's God Mode worktrees), and
  * presses the KNOWN_DIALOGS buttons (see the header).
- * @param {string} unityProjectDir absolute
- * @param {{exec?:Function, platform?:string, env?:object}} [deps]
+ * @param {string|null} unityProjectDir absolute; null to check the roots only
+ * @param {{exec?:Function, platform?:string, env?:object, roots?:string[]}} [deps] roots: absolute folders, at most MAX_ROOTS
  * @returns {Promise<{ok:true, editor:boolean, dialogs:{title:string, buttons:string[], pressed:string|null}[]}|{ok:false, reason:string}>} never rejects
  */
 function answerEditorDialogs(unityProjectDir, deps = {}) {
   const platform = deps.platform || process.platform;
   if (platform !== 'win32') return Promise.resolve({ ok: false, reason: 'the dialog check needs Windows' });
-  if (typeof unityProjectDir !== 'string' || !path.isAbsolute(unityProjectDir) || unityProjectDir.length > 1024) {
-    return Promise.resolve({ ok: false, reason: 'no Unity project folder' });
+  const roots = deps.roots === undefined ? [] : deps.roots;
+  // One root per line in the environment: a newline inside a path would split it.
+  if (!Array.isArray(roots) || roots.length > MAX_ROOTS || !roots.every(goodRoot)) {
+    return Promise.resolve({ ok: false, reason: 'bad worktree folder' });
   }
+  const rootsOnly = unityProjectDir === null && roots.length > 0;
+  if (!rootsOnly && !goodDir(unityProjectDir)) return Promise.resolve({ ok: false, reason: 'no Unity project folder' });
   const run = deps.exec || execFile;
   const baseEnv = deps.env || process.env;
   // The system copy by full path: a bare name could resolve from the cwd first.
   const bin = path.join(baseEnv.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded()];
-  const env = { ...baseEnv, [PROJECT_ENV]: unityProjectDir, [PRESS_ENV]: pressRules() };
+  const env = { ...baseEnv, [PROJECT_ENV]: rootsOnly ? '' : unityProjectDir, [ROOTS_ENV]: roots.join('\n'), [PRESS_ENV]: pressRules() };
   return new Promise((resolve) => {
     try {
       run(bin, args, { windowsHide: true, timeout: SCAN_TIMEOUT_MS, env, maxBuffer: 256 * 1024 }, (err, stdout, stderr) => {
@@ -217,4 +244,4 @@ function answerEditorDialogs(unityProjectDir, deps = {}) {
   });
 }
 
-module.exports = { KNOWN_DIALOGS, SCAN_TIMEOUT_MS, PROJECT_ENV, PRESS_ENV, answerEditorDialogs, parseDialogScan, stallOutcome };
+module.exports = { KNOWN_DIALOGS, SCAN_TIMEOUT_MS, PROJECT_ENV, ROOTS_ENV, PRESS_ENV, MAX_ROOTS, answerEditorDialogs, parseDialogScan, stallOutcome };

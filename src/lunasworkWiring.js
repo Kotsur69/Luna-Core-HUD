@@ -82,6 +82,8 @@ const { createCheckpoints } = require('./lunasworkCheckpoint');
 const { commitDesignPack } = require('./lunasworkPackCommit');
 const { createLunasWorkReporter } = require('./lunasworkReport');
 const { createRunCleanup } = require('./lunasworkRunCleanup');
+const { createDialogSweep, sweepTarget } = require('./lunasworkDialogSweep');
+const { answerEditorDialogs } = require('./lunasworkUnityDialogs');
 const { godmodeEmailOn } = require('./mailprefs');
 const { answersFromTodoPeers } = require('./lunasworkDecisions');
 const { feedbackFromTodoPeers } = require('./lunasworkFeedback');
@@ -661,8 +663,24 @@ function createLunasWorkRuntime(ctx) {
   });
   if (ctx.mailReplies) ctx.mailReplies.attach(controller);
 
+  // Unity runs: the "modified externally" dialog in a God Mode worktree editor
+  // is answered on a timer (src/lunasworkDialogSweep.js).
+  const dialogSweep = createDialogSweep({
+    target: () => sweepTarget(controller.status(), {
+      projectOf,
+      profileFor: (projectId) => settingsStore.profileFor(settingsStore.readSettings(), projectId),
+    }),
+    answer: (dir, opts) => answerEditorDialogs(dir, opts),
+    log: ctx.log,
+  });
+  dialogSweep.start();
+
   return {
     ...controller,
+    dispose: (...args) => {
+      dialogSweep.stop();
+      return controller.dispose(...args);
+    },
     /** LW 2.22b: the current run's time-to-SHIP estimate, or null. */
     shipEstimate: () => estimateOf(controller.snapshot()),
     /** LW 2.17b: the phone snapshot of the current run, or null without one. */
