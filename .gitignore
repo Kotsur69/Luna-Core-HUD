@@ -25,7 +25,12 @@ Thumbs.db
 #   rates, ui (theme/language/layout), scratchpad (private notes),
 #   repos (which repos the git station watches)
 config/*.local.json
+# Subfolders too (config/lunaswork-tools/<role>-<hash>.local.json, per-PC MCP
+# configs), as the installer's !config/**/*.local.json already excludes them.
+config/**/*.local.json
 config/*.local.md
+# Backups an older build wrote next to a local store before a risky rewrite.
+config/*.local.json.bak-*
 # Luna Core Memory log (src/memorylog.js): one JSON object per line.
 config/*.local.jsonl
 # Luna Core Memory mirror (src/memorystore.js): what Luna learned, per user.
