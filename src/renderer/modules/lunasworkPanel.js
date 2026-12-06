@@ -14,9 +14,9 @@
 //   - Live status from the lunaswork:event push (every phase transition,
 //     wait, resume, stop): run id, iteration, phase + role, models, verdict,
 //     time in phase, WAIT with its resume time, pending decisions when main
-//     reports them (count, and the list: kind, question, options with the
-//     default, deadline - answered from the phone), recent scores per
-//     milestone and the evidence folder.
+//     reports them (count, and the list: kind, question, deadline, and a
+//     button per option - answered here or from the phone, whichever is
+//     first), recent scores per milestone and the evidence folder.
 //
 // Everything goes through window.lunacore.lunaswork* (src/lunasworkipc.js);
 // main validates every payload and the status it pushes. Every value from
@@ -31,6 +31,7 @@ import { onLangChange } from './bus.js';
 import { sparkPoints } from './spark.js';
 import { AGY_MODEL, agyModelIdOf, agyModelLabel } from '../../workerModels.js';
 import { agyChoiceName, agyVariantIds, refreshAgyModels } from './agyModelChoices.js';
+import { decisionAnswerControls, keepAnswerFocus, pruneDrafts } from './lunasworkDecisionAnswer.js';
 
 // 'agy' is the Antigravity CLI, not a Claude model (src/claudeModels.js AGY_MODEL).
 const MODEL_LABELS = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', agy: 'Antigravity (agy)' };
@@ -210,7 +211,7 @@ function scoresTable(scores) {
 }
 
 /** A known option ('approve', 'yes', ...) in the UI language; anything else as sent. */
-function optionLabel(option) {
+export function optionLabel(option) {
   const key = `lw.decision.option.${option}`;
   const text = t(key);
   return text === key ? option : text;
@@ -261,8 +262,13 @@ export function decisionText(d, timeOf = clock) {
   };
 }
 
-/** The pending decisions list (answered from the phone), or null when there are none. */
-function decisionList(decisions) {
+/**
+ * The pending decisions list with their answer buttons (the same answers the
+ * phone can give), or null when there are none.
+ * @param {object[]} decisions
+ * @param {{runId:string|null, drafts:Map<string,string>, onAnswered:(status:object)=>void}} ctx
+ */
+function decisionList(decisions, { runId, drafts, onAnswered }) {
   if (!Array.isArray(decisions) || !decisions.length) return null;
   const list = el('ul', 'lw-run__decisions');
   list.setAttribute('aria-label', t('lw.run.pending'));
@@ -271,7 +277,8 @@ function decisionList(decisions) {
     const item = el('li', 'lw-run__decision');
     item.append(el('span', 'lw-run__decision-kind', text.kind), el('span', 'lw-run__decision-q', text.question));
     if (text.detail) item.append(el('span', 'termcustom__hint', text.detail));
-    item.append(el('span', 'termcustom__hint', text.options), el('span', 'termcustom__hint', text.deadline));
+    item.append(el('span', 'termcustom__hint', text.deadline));
+    if (runId) item.append(decisionAnswerControls(d, { runId, drafts, optionLabel, onAnswered }));
     list.append(item);
   }
   return list;
@@ -307,6 +314,8 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
   if (Object.values(ui).some((v) => !v)) return { projectChanged: () => {}, dispose: () => {} };
 
   let status = { active: false, runId: null };
+  // Half-typed free-text answers survive the repaint on every event.
+  const drafts = new Map();
   let dialogView = null;
   let dialogBlocker = null;
   let ticker = null;
@@ -368,7 +377,7 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
     if (Number.isInteger(s.pendingDecisions)) {
       ui.details.append(row(t('lw.run.pending'), String(s.pendingDecisions), s.pendingDecisions ? 'is-warn' : ''));
     }
-    const decisions = decisionList(s.decisions);
+    const decisions = decisionList(s.decisions, { runId: s.active ? s.runId : null, drafts, onAnswered: apply });
     if (decisions) ui.scores.append(decisions);
     const table = scoresTable(s.scores);
     if (table) ui.scores.append(table);
@@ -376,7 +385,9 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
 
   function apply(next) {
     if (next && typeof next === 'object') status = next;
-    paint();
+    pruneDrafts(drafts, status.runId, status.decisions);
+    // Every event rebuilds the list: the answer box being typed in keeps its focus.
+    keepAnswerFocus(paint);
   }
 
   async function loadStatus() {

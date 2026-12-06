@@ -25,7 +25,8 @@
 import { t } from './util.js';
 import { onLangChange } from './bus.js';
 import { lineChart, stackedBars } from './lifecharts.js';
-import { decisionText, elapsed } from './lunasworkPanel.js';
+import { decisionText, elapsed, optionLabel } from './lunasworkPanel.js';
+import { decisionAnswerControls, keepAnswerFocus, pruneDrafts } from './lunasworkDecisionAnswer.js';
 import { openLightbox } from './lightbox.js';
 
 // Series colours, same neon family as the theme variables.
@@ -311,15 +312,18 @@ function assetCostBlock(est) {
   return wrap;
 }
 
-function decisionsBlock(status) {
+/** The pending decisions, each with its answer buttons (lunasworkDecisionAnswer.js). */
+function decisionsBlock(status, { drafts, onAnswered }) {
   const list = status && Array.isArray(status.decisions) ? status.decisions : [];
   if (!list.length) return empty('lw.dash.noDecisions');
+  const runId = status.active ? status.runId : null;
   const ul = el('ul', 'lw-run__decisions');
   for (const d of list) {
     const text = decisionText(d);
     const item = el('li', 'lw-run__decision');
     item.append(el('span', 'lw-run__decision-kind', text.kind), el('span', 'lw-run__decision-q', text.question));
-    item.append(el('span', 'termcustom__hint', text.options), el('span', 'lw-dash__deadline', text.deadline));
+    item.append(el('span', 'lw-dash__deadline', text.deadline));
+    if (runId) item.append(decisionAnswerControls(d, { runId, drafts, optionLabel, onAnswered }));
     ul.append(item);
   }
   return ul;
@@ -340,6 +344,8 @@ export function mountLunasWorkDashboard(root) {
   let isOpen = false;
   let dash = null;
   let status = null;
+  // Half-typed free-text answers survive the repaint on every event.
+  const drafts = new Map();
   let refreshTimer = null;
   let seq = 0;
   // runId/file -> data URL; a screenshot does not change once written.
@@ -402,7 +408,13 @@ export function mountLunasWorkDashboard(root) {
       section('lw.dash.tokensPerRole', tokensBlock(d)),
       section('lw.dash.cardsChart', cards || empty('lw.dash.noIterations')),
       section('lw.dash.shots', shotsBlock(d)),
-      section('lw.run.pending', decisionsBlock(status)),
+      section('lw.run.pending', decisionsBlock(status, {
+        drafts,
+        onAnswered: (next) => {
+          if (next) status = next;
+          keepAnswerFocus(paint);
+        },
+      })),
       ...(lighthouse ? [section('lw.dash.lighthouse', lighthouse)] : []),
       ...(d.assetEstimate ? [section('lw.dash.assetCost', assetCostBlock(d.assetEstimate))] : []),
     );
@@ -415,7 +427,9 @@ export function mountLunasWorkDashboard(root) {
     if (mine !== seq || !isOpen) return;
     if (res && res.ok) dash = res.dashboard || null;
     if (st && st.ok) status = st.status;
-    paint();
+    if (status) pruneDrafts(drafts, status.runId, status.decisions);
+    // Every event refreshes the overlay: the answer box being typed in keeps its focus.
+    keepAnswerFocus(paint);
   }
 
   function scheduleRefresh() {

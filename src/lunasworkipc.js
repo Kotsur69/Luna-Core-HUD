@@ -29,6 +29,11 @@
 //                          the current (or last) run: file is relative to it;
 //                          `..`, absolute paths, streams, symlinks and hardlinks
 //                          are refused (lunasworkDashboardView.readScreenshot)
+// lunaswork:answer         {runId, id, answer} -> {ok, status} | {ok:false, reason}
+// lunaswork:feedback       {runId, text} -> {ok, id, status} | {ok:false, reason}
+//                          the phone's decision answer and B17 feedback, from the
+//                          HUD (src/lunasworkansweripc.js); approving a risky
+//                          decision takes a native yes (confirmAnswer)
 // lunaswork:ask            {question} -> {ok, item} | {ok:false, reason, retryAt?}
 //                          "Ask Luna" (LW 2.27): a read-only answer about the run
 //                          (src/lunasworkAsk.js); question one line, 1..500 chars,
@@ -76,6 +81,7 @@ const { dashboardView, readScreenshot } = require('./lunasworkDashboardView');
 const { cleanQuestion } = require('./lunasworkAskModel');
 const queueStore = require('./lunasworkQueue');
 const { briefPathIn, writeWorkerBrief } = require('./workerBrief');
+const { registerRunInputIpc } = require('./lunasworkansweripc');
 
 const MAX_ID_CHARS = 200;
 // A steer card is one line typed into the dashboard, so it keeps its own
@@ -185,6 +191,8 @@ function defaultWriteBrief(file, text) {
  *   ask?:{ask:(question:string, opts:object)=>Promise<object>},
  *   queue?:{read:()=>object, write:(q:object)=>boolean}, queueChanged?:()=>void,
  *   confirmQueueAdd?:(ctx:{projectId:string, repoPath:string, profile:object, checkCommand:string})=>Promise<boolean>,
+ *   confirmAnswer?:(text:{message:string, detail:string})=>Promise<boolean>,
+ *   isTrustedSender?:(event:object)=>boolean,
  *   checkCommandFor?:(profile:object)=>string,
  *   playtestPass?:{lastEvidence:()=>{projectId:string, runId:string, evidenceDir:string}|null},
  *   settingsFile?:string, writeBrief?:Function, resolveDir?:Function,
@@ -206,6 +214,8 @@ function registerLunasworkIpc(deps) {
     queue,
     queueChanged,
     confirmQueueAdd,
+    confirmAnswer,
+    isTrustedSender,
     checkCommandFor = (profile) => profile.checkCommand || '',
     writeBrief = defaultWriteBrief,
     resolveDir = resolveProjectDir,
@@ -352,6 +362,8 @@ function registerLunasworkIpc(deps) {
   if (controller) {
     const isKnownProject = (id) => !!projectOf({ projectId: id });
     registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, now });
+    // The phone's two run inputs, from the HUD too (PC first).
+    registerRunInputIpc({ ipcMain, controller, isKnownProject, confirmAnswer, isTrustedSender, now });
   }
 
   if (ask) registerAskIpc(ipcMain, ask);

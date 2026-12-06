@@ -30,6 +30,7 @@ import { mountLunasWorkPanel, roleModelChoices, roleModelLabel } from './lunaswo
 import { agyVariantIds, refreshAgyModels } from './agyModelChoices.js';
 import { mountLunasWorkDashboard } from './lunasworkDashboard.js';
 import { mountLunasWorkAsk } from './lunasworkAsk.js';
+import { mountLunasWorkFeedback } from './lunasworkFeedbackForm.js';
 import { mountLunasWorkQueue } from './lunasworkQueuePanel.js';
 import { mountLunasWorkPlaytestPass } from './lunasworkPlaytestPass.js';
 
@@ -316,6 +317,7 @@ export function mountLunasWorkSettings(root) {
 
   // LW 2.27: "Ask Luna about the run", answered read-only by main.
   mountLunasWorkAsk(root);
+  mountLunasWorkFeedback(root);
 
   // LW 2.17a: the live dashboard, an overlay of its own (#lw-dash) over Settings.
   const dashboard = mountLunasWorkDashboard(document.getElementById('lw-dash'));

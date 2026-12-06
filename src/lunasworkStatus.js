@@ -26,8 +26,10 @@ const { ROLES, isModelChoice } = require('./lunasworkRules');
 const { ALL_PHASES } = require('./lunasworkRun');
 const { publicDecisions } = require('./lunasworkDecisions');
 const { cleanWheel } = require('./lunasworkWheel');
+const { publicFeedback } = require('./lunasworkFeedback');
 
-const EVENT_TYPES = ['phase', 'wait', 'resume', 'stopping', 'decision', 'wheel'];
+// 'feedback': an item was added (from the HUD or the phone) - the HUD list repaints.
+const EVENT_TYPES = ['phase', 'wait', 'resume', 'stopping', 'decision', 'wheel', 'feedback'];
 const VERDICTS = ['ship', 'plateau', 'red', 'stop'];
 const MODEL_SOURCES = ['run', 'project', 'global'];
 const RUN_ID_RE = /^[a-z0-9]{1,40}$/;
@@ -107,7 +109,15 @@ function publicStatus(raw, isKnownProject) {
     handedAt: time(raw.handedAt),
     // Only when the controller reports it; the panel hides the count otherwise.
     ...pendingOf(pending),
+    // B17 feedback with each item's status, for the HUD form's list (no repo name: no paths).
+    feedbackItems: feedbackItemsOf(raw.feedback),
   };
+}
+
+/** The run's feedback items, re-cleaned (lunasworkFeedback.publicFeedback), or []. */
+function feedbackItemsOf(raw) {
+  const section = publicFeedback(raw);
+  return section ? section.items : [];
 }
 
 /**

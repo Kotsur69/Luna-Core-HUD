@@ -3812,6 +3812,25 @@ function registerIpc() {
       });
       return response === 0;
     },
+    // Approving a risky decision from the HUD (production, feature delete,
+    // DESIGN.md rewrite) takes Mati's native yes (src/lunasworkansweripc.js).
+    // Text built and cleaned in lunasworkansweripc.confirmText (code-owned lines first).
+    confirmAnswer: async ({ message, detail }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        buttons: ['Confirm', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: "Luna's Work - confirm an answer",
+        message,
+        detail,
+      });
+      return response === 0;
+    },
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents
+      && (!event.senderFrame || event.senderFrame === mainWindow.webContents.mainFrame)),
     // The HUD panel: lunaswork:event pushes, steer cards and the evidence folder.
     send,
     todos: {

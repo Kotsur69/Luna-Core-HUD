@@ -5465,6 +5465,10 @@ section.orchestra__planrun {
 }
 .lw-run__decision-kind { color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; }
 .lw-run__decision-q { word-break: break-word; }
+/* Answer buttons + free-text box of a pending decision (modules/lunasworkDecisionAnswer.js). */
+.lw-run__decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
+.lw-run__decision-free { display: flex; gap: var(--space-1); flex: 1 1 16rem; min-width: 0; }
+.lw-run__decision-free .mc-input { flex: 1 1 auto; min-width: 0; }
 .lw-run__spark { display: inline-block; width: 80px; height: 16px; vertical-align: middle; }
 .lw-run__spark polyline { fill: none; stroke: var(--neon-cyan); stroke-width: 1.5; }
 .lw-run__actions .pad-send:disabled,

@@ -2495,7 +2495,7 @@
               </div>
               <form id="lw-steer-form" class="lw-steer" novalidate>
                 <label class="ui-field" data-i18n-title="lw.steer.hint" title="Dodaje karte steer do listy zadan projektu - rezyser bierze ja pod uwage w nastepnej iteracji.">
-                  <span class="ui-field__label" data-i18n="lw.steer">Steruj</span>
+                  <span class="ui-field__label" data-i18n="lw.steer">Karta steer</span>
                   <input id="lw-steer-text" class="mc-input" maxlength="1000" spellcheck="false" autocomplete="off" data-i18n-ph="lw.steer.ph" placeholder="np. najpierw popraw menu" />
                 </label>
                 <div class="termcustom__bgimage-row">
@@ -2513,6 +2513,20 @@
                   <span id="lw-ask-msg" class="termcustom__hint" role="status" hidden></span>
                 </div>
                 <div id="lw-ask-answer" class="lw-ask__answer" aria-live="polite" hidden></div>
+              </form>
+              <!-- B17 feedback on the run (modules/lunasworkFeedbackForm.js): the phone's
+                   form, on the PC. The next iteration triages it; the list shows each
+                   item's status. -->
+              <form id="lw-feedback-form" class="lw-steer" novalidate>
+                <label class="ui-field" data-i18n-title="lw.feedback.hint" title="Uwagi do biezacego przebiegu: nastepna iteracja je rozpatrzy (karty, decyzja o zakresie albo notatka). Nie dodaje karty od razu.">
+                  <span class="ui-field__label" data-i18n="lw.feedback">Feedback</span>
+                  <textarea id="lw-feedback-text" class="mc-input" rows="3" maxlength="1000" spellcheck="false" data-i18n-ph="lw.feedback.ph" placeholder="np. walka jest za wolna, a menu sie nie miesci"></textarea>
+                </label>
+                <div class="termcustom__bgimage-row">
+                  <button type="submit" id="lw-feedback-send" class="pad-send" data-i18n="lw.feedback.send">Wyslij feedback</button>
+                  <span id="lw-feedback-msg" class="termcustom__hint" role="status" hidden></span>
+                </div>
+                <ul id="lw-feedback-list" class="lw-run__decisions" aria-label="Feedback" hidden></ul>
               </form>
             </div>
             <!-- "Run Playtester pass" (modules/lunasworkPlaytestPass.js): one explore

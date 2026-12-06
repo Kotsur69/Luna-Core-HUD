@@ -632,6 +632,17 @@ contextBridge.exposeInMainWorld('lunacore', {
   lunasworkHandOver: (runId) => ipcRenderer.invoke('lunaswork:handOver', typeof runId === 'string' ? { runId } : {}),
   /** Hands the wheel back (or withdraws the request): manual commits recorded, the run goes on. Same answer. */
   lunasworkHandBack: (runId) => ipcRenderer.invoke('lunaswork:handBack', typeof runId === 'string' ? { runId } : {}),
+  /** Answers a pending decision (an option or free text) - what the phone's buttons do. Main checks it the same way; approving a risky one asks natively. Promise<{ok, status} | {ok:false, reason}>. */
+  lunasworkAnswer: (runId, id, answer) => ipcRenderer.invoke('lunaswork:answer', {
+    runId: typeof runId === 'string' ? runId : '',
+    id: Number(id),
+    answer: typeof answer === 'string' ? answer : '',
+  }),
+  /** B17 feedback on the current run (the phone's feedback form). Main cleans and caps it; the author is always Mati. Promise<{ok, id, status} | {ok:false, reason}>. */
+  lunasworkFeedback: (runId, text) => ipcRenderer.invoke('lunaswork:feedback', {
+    runId: typeof runId === 'string' ? runId : '',
+    text: typeof text === 'string' ? text : '',
+  }),
   // Project queue (B16): a project id only; main checks profile + design pack.
   /** Promise<{ok, queue:[{projectId, label, startCommand, url, addedAt}]} | {ok:false, reason}>. */
   lunasworkQueueList: () => ipcRenderer.invoke('lunaswork:queueList'),
