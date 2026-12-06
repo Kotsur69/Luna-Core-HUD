@@ -115,6 +115,7 @@ const { registerClaudeAccountsIpc } = require('./claudeaccountsipc');
 // Per-account 5 h + weekly usage through usage-only logins (src/claudeaccountusage.js).
 const { createAccountUsage } = require('./claudeaccountusage');
 const { reserveLimits } = require('./accountreserve');
+const { createAccountWake } = require('./accountWake');
 const { createReserveEnforcer } = require('./reserveenforce');
 const { accountReserveUntil } = require('./lunasworkReserveGate');
 const { claudePath } = require('./hostchat');
@@ -1881,6 +1882,19 @@ const lunaswork = createLunasWorkRuntime({
   mail: { sender: reportMail.sender, prefs: reportMail.prefs },
   log: (line) => console.info(line),
 });
+// A Claude account with room again (a usage reading, a raised reserve cap)
+// ends God Mode's Claude pause and Luna's Work's limit wait early.
+const accountWake = createAccountWake({
+  freeAccount: () => claudeAccounts.freeAccount(),
+  // The account's cooldown as the picker sees it (stored, God Mode's memory, reserve).
+  cooldownUntil: (id) => (claudeAccounts.list().accounts.find((a) => a.id === id) || {}).limitedUntil || null,
+  accountTargets: () => claudeAccounts.usageTargets(),
+  readings: () => accountUsage.readings(),
+  clearLimit: (id) => claudeAccounts.clearLimit(id),
+  wakeGodMode: () => orchestraRuns.accountFree(),
+  wakeLunasWork: () => lunaswork.accountFree(),
+  log: (line) => console.warn(line),
+});
 // "Run Playtester pass" (src/lunasworkPlaytestOnce.js): one explore pass outside a run.
 const lunasworkPlaytestPass = createPlaytestOnce({
   projects: () => projects,
@@ -2936,13 +2950,10 @@ function startUsageWatcher() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('usage:update', usage);
     }
-    // A Claude account with room again ends a Luna's Work limit wait early.
-    // Last, so a failure here never blocks the usage display.
-    try {
-      if (claudeAccounts.freeAccount()) lunaswork.accountFree();
-    } catch (err) {
-      console.warn(`[lunaswork] free-account wake failed: ${(err && err.message) || err}`);
-    }
+    // A Claude account with room again ends God Mode's and Luna's Work's
+    // limit waits early. Last, so a failure here never blocks the usage
+    // display (check() logs and swallows its own failures).
+    accountWake.check();
   });
   usageWatcher.accountUsage = accountUsage;
   usageWatcher.start();
@@ -3449,6 +3460,7 @@ function registerIpc() {
     accounts: claudeAccounts,
     accountUsage,
     openTokenTab: () => createSession({ commandOverride: 'claude setup-token' }),
+    onReserveSet: (id) => accountWake.reserveChanged(id),
   });
   // Setup Center rows + cloud form + Getting started (src/setupipc.js).
   // `cloud` is read lazily: startCloud() runs further down in this function.

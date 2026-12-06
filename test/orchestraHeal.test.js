@@ -1306,6 +1306,34 @@ test('per-backend pauses: a later Claude limit extends only Claude; the power fl
   assert.equal(s.orch.powerState().pausedUntil, t0 + 2 * HOUR_MS, 'every live worker is paused: wake at the earliest reset');
 });
 
+test('accountFree: a Claude account with room again ends the Claude pause now; agy keeps its own', async () => {
+  const { s, saved, sC, sG } = await mixedPoolRun();
+  const t0 = s.now();
+  const resumeWrites = () => s.log.writes.filter(([, text]) => text === sup.RESUME_TEXT);
+  s.orch.onUsageLimit(sG, t0 + 2 * HOUR_MS);
+  s.orch.onUsageLimit(sC, t0 + HOUR_MS);
+  s.advance(10 * 60 * 1000);
+  s.log.writes.length = 0;
+
+  assert.equal(s.orch.accountFree(), true);
+  assert.deepEqual(resumeWrites(), [[sC, sup.RESUME_TEXT]], 'only the Claude tab resumes, before its reset');
+  assert.deepEqual(Object.keys(saved().pauses), ['agy']);
+  assert.ok(s.log.events.some(([k, d]) => k === 'resumed' && d && d.scope === 'claude'));
+
+  // Nothing left on Claude: a second call does nothing, and the old reset timer never fires twice.
+  assert.equal(s.orch.accountFree(), false);
+  s.advance(t0 + HOUR_MS + RESUME_GRACE_MS - s.now());
+  assert.deepEqual(resumeWrites(), [[sC, sup.RESUME_TEXT]]);
+});
+
+test('accountFree: a run without a Claude pause is left alone', async () => {
+  const { s, saved, sG } = await mixedPoolRun();
+  assert.equal(s.orch.accountFree(), false);
+  s.orch.onUsageLimit(sG, s.now() + HOUR_MS);
+  assert.equal(s.orch.accountFree(), false, "agy's own limit is not a Claude account's");
+  assert.deepEqual(Object.keys(saved().pauses), ['agy']);
+});
+
 test('per-backend pauses: "Pause for shutdown" still stops everything and waits for the latest reset', async () => {
   const { s, plan, saved, sC, sG, sF } = await mixedPoolRun();
   const t0 = s.now();

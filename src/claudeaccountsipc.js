@@ -25,9 +25,10 @@ const validId = (id) => typeof id === 'string' && ID_RE.test(id);
 /**
  * @param {{ipcMain: object, accounts: ReturnType<import('./claudeaccounts').createClaudeAccounts>,
  *   openTokenTab: () => void,
- *   accountUsage?: ReturnType<import('./claudeaccountusage').createAccountUsage>|null}} deps
+ *   accountUsage?: ReturnType<import('./claudeaccountusage').createAccountUsage>|null,
+ *   onReserveSet?: ((id:string) => void)|null}} deps
  */
-function registerClaudeAccountsIpc({ ipcMain, accounts, openTokenTab, accountUsage = null }) {
+function registerClaudeAccountsIpc({ ipcMain, accounts, openTokenTab, accountUsage = null, onReserveSet = null }) {
   ipcMain.handle('claudeAccounts:list', () => (accountUsage ? accountUsage.decorate(accounts.list()) : accounts.list()));
 
   ipcMain.handle('claudeAccounts:add', (_event, payload) => {
@@ -54,7 +55,11 @@ function registerClaudeAccountsIpc({ ipcMain, accounts, openTokenTab, accountUsa
     const p = payload && typeof payload === 'object' ? payload : {};
     if (!validId(p.id)) return bad('notFound');
     const checked = validateReserve({ fiveHour: p.fiveHour, weekly: p.weekly });
-    return checked.ok ? accounts.setReserve(p.id, checked.reserve) : checked;
+    if (!checked.ok) return checked;
+    const saved = accounts.setReserve(p.id, checked.reserve);
+    // A raised cap may free an account a lower one held back (src/accountWake.js).
+    if (saved.ok && onReserveSet) onReserveSet(p.id);
+    return saved;
   });
 
   // Opens a tab running `claude setup-token` (browser OAuth for one account).

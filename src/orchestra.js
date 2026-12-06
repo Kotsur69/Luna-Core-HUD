@@ -3484,6 +3484,19 @@ function createOrchestra(deps) {
   }
 
   /**
+   * A Claude account has room again (main: the first free account after none,
+   * or a raised reserve cap): an open Claude pause ends now instead of at the
+   * reset it armed with. agy, free and whole-run pauses keep their own resets.
+   * @returns {boolean} whether a pause was ended
+   */
+  function accountFree() {
+    if (!plan || !plan.started || plan.killed || !pauseRules.pausesOf(plan).claude) return false;
+    if (resumeTimers.has('claude')) clearTimer(resumeTimers.get('claude'));
+    resume('claude');
+    return true;
+  }
+
+  /**
    * electron powerMonitor 'resume': timers may not have counted the sleep.
    * The slept time is credited to the workers first. An integrate step in
    * flight is treated as interrupted (its children may be gone, its promise
@@ -4234,6 +4247,7 @@ function createOrchestra(deps) {
     onUsageLimit,
     onFreeRoute,
     pauseExternal,
+    accountFree,
     powerState,
     workerSessions,
     onApproval,

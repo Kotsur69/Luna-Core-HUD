@@ -331,6 +331,19 @@ function createOrchestraRegistry(deps) {
   }
 
   /**
+   * A Claude account has room again: every run's open Claude pause ends now.
+   * @returns {number} how many runs resumed
+   */
+  function accountFree() {
+    let resumed = 0;
+    each((c) => {
+      if (typeof c.accountFree === 'function' && c.accountFree()) resumed += 1;
+    }, 'accountFree');
+    if (resumed) log(`[orchestra] a Claude account is free again - ${resumed} run(s) resumed before the reset`);
+    return resumed;
+  }
+
+  /**
    * A worker hit the usage limit and its tab could not move to another
    * account (main's failoverTab said no). On a Claude account with every
    * account out, every run waits for the earliest reset. Otherwise - its own
@@ -392,6 +405,7 @@ function createOrchestraRegistry(deps) {
     onFreeRoute: (info) => each((c) => (typeof c.onFreeRoute === 'function' ? c.onFreeRoute(info) : undefined), 'freeRoute'),
     // A3: accounts and the shared power flow.
     pauseAll,
+    accountFree,
     noteAccountLimit,
     setAccountLimit,
     clearAccountLimit,

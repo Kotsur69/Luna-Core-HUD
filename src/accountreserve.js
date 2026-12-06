@@ -132,6 +132,26 @@ function reserveUntil(reserve, limits, now) {
 }
 
 /**
+ * Whether the last reading shows room: at least one window was read, none is
+ * at its cap, and none is at 100% before its reset. No reading is never room -
+ * a cooldown is not cleared on data LunaCore does not have.
+ * @param {{fiveHour?:number, weekly?:number}|null|undefined} reserve
+ * @param {Array<{window?:string, percentUsed?:number, resetsAt?:string|null}>|null|undefined} limits
+ * @param {number} now
+ * @returns {boolean}
+ */
+function hasRoom(reserve, limits, now) {
+  if (!Array.isArray(limits)) return false;
+  const read = limits.filter((l) => l && typeof l.percentUsed === 'number');
+  if (read.length === 0) return false;
+  const full = read.some((l) => {
+    const reset = resetMs(l);
+    return l.percentUsed >= MAX_CAP && !(reset !== null && reset <= now);
+  });
+  return !full && reserveUntil(reserve, read, now) === null;
+}
+
+/**
  * Cooldowns caused by reached caps, in the shape src/claudeaccounts.js merges
  * into every pick: account id -> epoch ms. Accounts without a cap or without
  * a reading are left out.
@@ -158,6 +178,7 @@ module.exports = {
   capFor,
   reserveUntil,
   reserveLimits,
+  hasRoom,
   CAP_FIELDS,
   MIN_CAP,
   MAX_CAP,

@@ -64,6 +64,10 @@ function fakeController(projectId, spec = {}) {
       record('pauseExternal')(until);
       return (spec.workers || []).length > 0;
     },
+    accountFree: () => {
+      record('accountFree')();
+      return spec.claudePaused === true;
+    },
   };
 }
 
@@ -84,6 +88,18 @@ function setup(specs = {}) {
 
 const names = (c) => c.calls.map((call) => call[0]);
 const live = (id, extra = {}) => ({ id, started: true, killed: false, settled: false, ...extra });
+
+test('accountFree reaches every run, counts the ones it resumed, and survives one that throws', () => {
+  const { registry, logs } = setup({
+    alpha: { claudePaused: true },
+    beta: { throws: ['accountFree'] },
+    gamma: {},
+  });
+  ['alpha', 'beta', 'gamma'].forEach((id) => registry.ensure(id));
+  assert.equal(registry.accountFree(), 1);
+  for (const id of ['alpha', 'beta', 'gamma']) assert.deepEqual(names(registry.get(id)), ['accountFree']);
+  assert.ok(logs.some((line) => line.includes('accountFree failed for project beta')));
+});
 
 test('makeController is required', () => {
   assert.throws(() => createOrchestraRegistry({}), TypeError);
