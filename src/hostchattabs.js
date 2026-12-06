@@ -116,9 +116,19 @@ const MAX_ENDED = 50;
 /** What a resumed session sends first: the only events that reopen an ended session's tab. */
 const startsAgain = (kind, data) => kind === 'prompt' || (kind === 'status' && data && data.status === 'working');
 
-function createHostChatTabs({ open, isOpen, write, end, lang = () => 'en' }) {
+// Events after which the HUD's control strip for the tab refetches (approvals, status).
+const CONTROL_KINDS = new Set(['permission', 'decision', 'status']);
+
+/**
+ * onControl(tabId): the tab's pending approvals or status changed - main
+ * tells the renderer, whose control strip (modules/hostchatcontrols.js)
+ * then asks again (src/hostchatipc.js). Optional.
+ */
+function createHostChatTabs({ open, isOpen, write, end, lang = () => 'en', onControl = () => {} }) {
   /** phone session id -> tab id */
   const tabs = new Map();
+  /** The hostchat this follows (attach), for the HUD's controls. */
+  let attached = null;
   /**
    * Sessions whose tab was marked ended. hostchat's cleanup reports the
    * approvals it cancels after the final status: without this, such a
@@ -149,6 +159,13 @@ function createHostChatTabs({ open, isOpen, write, end, lang = () => 'en' }) {
     const id = tabFor(sessionId, meta && meta.name);
     const text = formatEvent(kind, data, lang());
     if (text) write(id, text);
+    if (CONTROL_KINDS.has(kind)) {
+      try {
+        onControl(id);
+      } catch (err) {
+        console.error('[hostchattabs] onControl failed:', err.message);
+      }
+    }
     if (kind === 'status' && data && (data.status === 'error' || (data.status === 'done' && data.reason === 'ended'))) {
       end(id);
       tabs.delete(sessionId);
@@ -159,15 +176,27 @@ function createHostChatTabs({ open, isOpen, write, end, lang = () => 'en' }) {
   return {
     /** Follows a hostchat; returns the detach function. */
     attach(chat) {
-      return chat.onEvent((sessionId, kind, data, meta) => {
+      attached = chat;
+      const off = chat.onEvent((sessionId, kind, data, meta) => {
         try {
           onEvent(sessionId, kind, data, meta);
         } catch (err) {
           console.error('[hostchattabs] event failed:', err.message);
         }
       });
+      return () => {
+        if (attached === chat) attached = null;
+        off();
+      };
     },
     onEvent,
+    /** The phone session shown in HUD tab `tabId`, or null (not a phone tab, or ended). */
+    sessionForTab(tabId) {
+      for (const [sessionId, id] of tabs) if (id === tabId) return sessionId;
+      return null;
+    },
+    /** The attached hostchat (its handlers, pending, pendingCard), or null outside host mode. */
+    chat: () => attached,
   };
 }
 

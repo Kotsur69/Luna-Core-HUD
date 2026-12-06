@@ -103,6 +103,20 @@ test('every inbox decision is logged, and only a rejection keeps its title', (t)
   ]);
 });
 
+test('memory:reject takes the phone\'s rejection chip as {key, reason} and logs it; a bare key still works', (t) => {
+  const s = setup(t, [rec('busy'), rec('noise'), rec('other')]);
+
+  s.invoke('memory:reject', { key: `${PROJECT}/noise`, reason: 'too-vague' });
+  s.invoke('memory:reject', `${PROJECT}/other`);
+  assert.deepEqual(s.invoke('memory:reject', { key: KEY, reason: 'x'.repeat(81) }), { ok: false, reason: 'bad-reason' });
+  assert.deepEqual(s.invoke('memory:reject', { key: KEY, reason: 'ok', extra: 1 }), { ok: false, reason: 'bad-key' });
+
+  assert.deepEqual(s.logged(), [
+    { ev: 'rejected', key: `${PROJECT}/noise`, type: 'gotcha', title: 'Title of noise', reason: 'too-vague' },
+    { ev: 'rejected', key: `${PROJECT}/other`, type: 'gotcha', title: 'Title of other' },
+  ]);
+});
+
 test('a decision carries the usefulness score of the entry to the log', (t) => {
   const s = setup(t, [rec('busy', { usefulness: 72 }), rec('noise', { usefulness: 35 })]);
 

@@ -160,6 +160,74 @@ async function load() {
   }
 }
 
+/** The i18n key for a clone refusal (tested). */
+export function cloneErrorKey(reason) {
+  return ['bad-url', 'folder-exists', 'declined', 'busy', 'clone-failed'].includes(reason) ? `git.clone.err.${reason}` : 'git.clone.err.clone-failed';
+}
+
+function toolsNote(text, bad) {
+  if (!els || !els.toolsMsg) return;
+  els.toolsMsg.textContent = text || '';
+  els.toolsMsg.hidden = !text;
+  els.toolsMsg.classList.toggle('is-fail', !!bad);
+}
+
+/** "Fetch all" and "Clone from URL": what the phone could do with the repos. */
+function mountGitTools() {
+  if (!els.fetchAll || !els.cloneForm) return;
+  els.fetchAll.addEventListener('click', async () => {
+    if (!rows || !rows.length || els.fetchAll.disabled) return;
+    els.fetchAll.disabled = true;
+    const dirs = rows.map((r) => r.path).filter((d) => typeof d === 'string' && !fetching.has(d));
+    for (const d of dirs) fetching.add(d);
+    render();
+    let failed = 0;
+    // One repo at a time: a dozen parallel `git fetch` runs would fight over the network.
+    for (const dir of dirs) {
+      try {
+        const res = await window.lunacore.fetchRepo(dir);
+        if (res && res.repo) replaceRow(res.repo);
+        else failed++;
+      } catch {
+        failed++;
+      } finally {
+        fetching.delete(dir);
+        render();
+      }
+    }
+    if (els) {
+      els.fetchAll.disabled = false;
+      toolsNote(t('git.fetchAll.done', { n: dirs.length - failed, failed }), failed > 0);
+    }
+  });
+  if (typeof window.lunacore.cloneRepo !== 'function') {
+    els.cloneForm.hidden = true;
+    return;
+  }
+  els.cloneForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const url = els.cloneUrl.value.trim();
+    if (!url || els.cloneGo.disabled) return;
+    els.cloneGo.disabled = true;
+    toolsNote(t('git.clone.working'));
+    try {
+      const res = await window.lunacore.cloneRepo(url);
+      if (res && res.ok) {
+        // The widget may have been unmounted while the clone ran.
+        if (els) els.cloneUrl.value = '';
+        toolsNote(t('git.clone.done', { name: res.name || '' }));
+        load();
+      } else {
+        toolsNote(t(cloneErrorKey(res && res.reason)), true);
+      }
+    } catch {
+      toolsNote(t('git.clone.err.clone-failed'), true);
+    } finally {
+      if (els) els.cloneGo.disabled = false;
+    }
+  });
+}
+
 /** Replaces one row in place, so a fetch does not reorder the list under the cursor. */
 function replaceRow(repo) {
   if (!repo || !rows) return;
@@ -177,7 +245,13 @@ defineWidget({
       empty: root.querySelector('#git-empty'),
       refresh: root.querySelector('#git-refresh'),
       scan: root.querySelector('#git-scan'),
+      fetchAll: root.querySelector('#git-fetch-all'),
+      cloneForm: root.querySelector('#git-clone-form'),
+      cloneUrl: root.querySelector('#git-clone-url'),
+      cloneGo: root.querySelector('#git-clone-go'),
+      toolsMsg: root.querySelector('#git-tools-msg'),
     };
+    mountGitTools();
 
     const offLang = onLangChange(render);
 

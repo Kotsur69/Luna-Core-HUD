@@ -262,6 +262,15 @@
       <ul id="git-list" class="git-list"></ul>
       <p id="git-empty" class="hint" data-i18n="git.idle">Wczytywanie...</p>
       <button id="git-scan" class="git-scan" data-i18n="git.scan">Znajdz repozytoria</button>
+      <!-- PC first: the phone's "fetch all" and "clone from URL" (modules/git.js). -->
+      <div class="git-tools">
+        <button id="git-fetch-all" class="git-scan" data-i18n="git.fetchAll">Pobierz wszystkie</button>
+        <form id="git-clone-form" class="git-clone" novalidate>
+          <input id="git-clone-url" class="mc-input" maxlength="300" spellcheck="false" autocomplete="off" data-i18n-ph="git.clone.ph" placeholder="https://github.com/wlasciciel/repo" />
+          <button type="submit" id="git-clone-go" class="git-scan" data-i18n="git.clone">Klonuj</button>
+        </form>
+        <p id="git-tools-msg" class="hint" role="status" hidden></p>
+      </div>
     </div>
   </template>
 

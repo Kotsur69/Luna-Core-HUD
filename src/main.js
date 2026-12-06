@@ -202,6 +202,11 @@ const { createMailReplies } = require('./lunasworkMailReplies');
 const { createPlaytestOnce, createConfirmDialog: createPlaytestPassConfirm, registerPlaytestOnceIpc } = require('./lunasworkPlaytestOnce');
 const { machineName } = require('./missionledgersync');
 const { createHostChatTabs, readOnlySession } = require('./hostchattabs');
+const { registerHostChatIpc } = require('./hostchatipc');
+const { registerRepoCloneIpc } = require('./reposcloneipc');
+const { createDecisionNotifier } = require('./lunasworkDecisionNotify');
+const { createHostActions } = require('./hostactions');
+const { createHostRepos } = require('./hostrepos');
 const { createHostGodmode } = require('./hostgodmode');
 const { createHostMemory } = require('./hostmemory');
 const { createHostPush } = require('./hostpush');
@@ -288,6 +293,7 @@ const { createCapture, sessionTranscriptOf } = require('./memorycapture');
 const { createRunCapture } = require('./memoryruncapture');
 const { listInbox: listMemoryInbox } = require('./memoryinbox');
 const { registerMemoryIpc, reviewCount: memoryReviewCount } = require('./memoryipc');
+const { registerMemorySearchIpc } = require('./memorysearchipc');
 const { runJob: runMemoryJob } = require('./missionrunner');
 // Phase 5: the capture and usage log, and the review list of confirmed memories.
 const { createLog: createMemoryLog, logPath: memoryLogPath, forSession: forMemorySession, weeklyCounts: memoryWeeklyCounts } = require('./memorylog');
@@ -842,6 +848,8 @@ const phoneTabs = createHostChatTabs({
     broadcastSessions();
   },
   lang: () => (readUiPrefs().lang === 'pl' ? 'pl' : 'en'),
+  // The tab's approvals or status changed: its HUD control strip asks again (src/hostchatipc.js).
+  onControl: (tabId) => send('hostChat:event', { tabId }),
 });
 
 // ---- App window ---------------------------------------------------------
@@ -1882,6 +1890,30 @@ const lunaswork = createLunasWorkRuntime({
   mail: { sender: reportMail.sender, prefs: reportMail.prefs },
   log: (line) => console.info(line),
 });
+// A decision waiting for Mati raises a desktop notification (PC first: the phone gets a push).
+// Shown notifications are kept referenced until clicked or closed: on Windows a
+// collected Notification loses its click handler.
+const shownDecisionNotes = new Set();
+const lunasworkDecisionNotifier = createDecisionNotifier({
+  notify: ({ title, body }) => {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title, body });
+    shownDecisionNotes.add(n);
+    const forget = () => shownDecisionNotes.delete(n);
+    n.on('click', () => {
+      forget();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    n.on('close', forget);
+    n.show();
+  },
+  log: (line) => console.warn(line),
+});
+lunaswork.subscribe((event) => lunasworkDecisionNotifier.onEvent(event));
 // A Claude account with room again (a usage reading, a raised reserve cap)
 // ends God Mode's Claude pause and Luna's Work's limit wait early.
 const accountWake = createAccountWake({
@@ -3781,6 +3813,63 @@ function registerIpc() {
   });
   // Settings -> Luna's Work -> Asset library keys: status (booleans) and set only.
   registerAssetKeyIpc({ ipcMain, keys: lunasworkAssetKeys });
+  // Clone a GitHub repo from a URL (PC first: the phone's repo.clone, same rules and path).
+  const hudRepos = createHostRepos({ execFile });
+  const hudClone = createHostActions({
+    cloneRepo: (url) => hudRepos.clone(url),
+    folderExists: (url) => Boolean(hudRepos.dirOf({ remote: url })),
+    addProject: (entry) => {
+      const result = addProject(entry);
+      if (result) projects = result.projects;
+      return result;
+    },
+    onProjectsChanged: () => {
+      if (configSync) configSync.soon();
+      send('projects:changed');
+    },
+  })['repo.clone'];
+  registerRepoCloneIpc({
+    ipcMain,
+    clone: hudClone,
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents
+      && (!event.senderFrame || event.senderFrame === mainWindow.webContents.mainFrame)),
+    confirmClone: async ({ owner, name }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        buttons: ['Clone', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: 'Clone a repository',
+        message: `Clone github.com/${owner}/${name}?`,
+        detail: `Into ${path.join(os.homedir(), 'source', 'repos', name)}, then added as a project.`,
+      });
+      return response === 0;
+    },
+  });
+  // Phone-started chat sessions: approve, send, interrupt, end from the HUD (PC first).
+  registerHostChatIpc({
+    ipcMain,
+    tabs: phoneTabs,
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents
+      && (!event.senderFrame || event.senderFrame === mainWindow.webContents.mainFrame)),
+    // "Always allow" stops Claude asking for that tool in the session: a native yes.
+    confirmAlways: async ({ tool, summary }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        buttons: ['Always allow', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: 'Phone session - always allow a tool',
+        message: `Always allow ${String(tool || 'this tool').slice(0, 60)} in this session?`,
+        detail: `Claude stops asking before it uses this tool again in the session.\n\nThis request: ${String(summary || '').replace(/[​-‏‪-‮⁦-⁩﻿]/g, '').slice(0, 200)}`,
+      });
+      return response === 0;
+    },
+  });
   registerLunasworkIpc({
     ipcMain,
     projects: () => projects,
@@ -3902,6 +3991,13 @@ function registerIpc() {
   // memory window's lists in the background; the hub reads the cache only.
   const memoryChanges = createMemoryChangeTracker();
   // Luna Core Memory inbox (hub item "N memories to review" opens it).
+  // Memory search from the HUD, through the phone's own handler (PC first).
+  registerMemorySearchIpc({
+    ipcMain,
+    memory: phoneMemory,
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents
+      && (!event.senderFrame || event.senderFrame === mainWindow.webContents.mainFrame)),
+  });
   registerMemoryIpc({
     changes: memoryChanges,
     ipcMain,

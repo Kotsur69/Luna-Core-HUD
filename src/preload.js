@@ -488,7 +488,16 @@ contextBridge.exposeInMainWorld('lunacore', {
   /** Approves one: it joins the project card. Promise<{ok, key, removed} | {ok:false, reason}>. */
   memoryInboxApprove: (key) => ipcRenderer.invoke('memory:approve', typeof key === 'string' ? key : ''),
   /** Rejects one: it is deleted. Promise<{ok, key, removed} | {ok:false, reason}>. */
-  memoryInboxReject: (key) => ipcRenderer.invoke('memory:reject', typeof key === 'string' ? key : ''),
+  memoryInboxReject: (key, reason) => ipcRenderer.invoke('memory:reject', typeof reason === 'string' && reason
+    ? { key: typeof key === 'string' ? key : '', reason }
+    : (typeof key === 'string' ? key : '')),
+  /** Clones a GitHub repo from an https URL into the repos folder and adds it as a project; main confirms natively (src/reposcloneipc.js). Promise<{ok, name} | {ok:false, reason}>. */
+  cloneRepo: (url) => ipcRenderer.invoke('repos:clone', { url: typeof url === 'string' ? url : '' }),
+  /** Luna Core Memory search, as the phone has it (src/memorysearchipc.js). Promise<{ok, results} | {ok:false, reason}>. */
+  memorySearch: (query, project) => ipcRenderer.invoke('memory:search', {
+    query: typeof query === 'string' ? query : '',
+    ...(typeof project === 'string' && project ? { project } : {}),
+  }),
   /** Corrects a waiting one's {title, body, type, area}. Promise<{ok, key} | {ok:false, reason}>. */
   memoryInboxUpdate: (key, edits) => ipcRenderer.invoke('memory:update', { key: typeof key === 'string' ? key : '', edits }),
   /** Moves a waiting project memory to global; it stays waiting. Promise<{ok, key} | {ok:false, reason}>. */
@@ -620,6 +629,8 @@ contextBridge.exposeInMainWorld('lunacore', {
   lunasworkSteer: (projectId, text) => ipcRenderer.invoke('lunaswork:steer', { projectId, text }),
   /** LW 2.27 "Ask Luna": a read-only answer about the run. Main trims, caps (500) and rate-limits. Promise<{ok, item} | {ok:false, reason, retryAt?}>. */
   lunasworkAsk: (question) => ipcRenderer.invoke('lunaswork:ask', { question: typeof question === 'string' ? question : '' }),
+  /** The last Ask questions with their answers, from the phone and this HUD. Promise<{ok, items:[{id, question, answer?, status, sources, ...}]}>. */
+  lunasworkAskHistory: () => ipcRenderer.invoke('lunaswork:askHistory'),
   /** Opens the current run's latest evidence folder - or, with 'playtestOnce', the last Playtester pass's; main resolves and checks the path. */
   lunasworkOpenEvidence: (what) => ipcRenderer.invoke('lunaswork:openEvidence', what === 'playtestOnce' ? { what } : undefined),
   /** "Run Playtester pass": one explore pass outside a run; main confirms natively. Promise<{ok, result} | {ok:false, reason, resetsAt?, error?, detail?, evidence?}>. Progress on onLunasworkEvent as {type:'playtestOnce', stage, projectId}. */
@@ -638,6 +649,25 @@ contextBridge.exposeInMainWorld('lunacore', {
     id: Number(id),
     answer: typeof answer === 'string' ? answer : '',
   }),
+  // Phone-started chat sessions shown as read-only tabs (src/hostchatipc.js): the
+  // renderer names a HUD tab id; main finds the phone session and checks everything.
+  /** Promise<{ok, items:[{requestId, tool, summary, preview}]} | {ok:false, reason}>. */
+  hostChatPending: (tabId) => ipcRenderer.invoke('hostChat:pending', { tabId: typeof tabId === 'string' ? tabId : '' }),
+  /** decision: 'allow' | 'deny' | 'always' ('always' asks natively). Promise<{ok} | {ok:false, reason}>. */
+  hostChatApprove: (tabId, requestId, decision) => ipcRenderer.invoke('hostChat:approve', {
+    tabId: typeof tabId === 'string' ? tabId : '',
+    requestId: typeof requestId === 'string' ? requestId : '',
+    decision: typeof decision === 'string' ? decision : '',
+  }),
+  hostChatSend: (tabId, text) => ipcRenderer.invoke('hostChat:send', { tabId: typeof tabId === 'string' ? tabId : '', text: typeof text === 'string' ? text : '' }),
+  hostChatInterrupt: (tabId) => ipcRenderer.invoke('hostChat:interrupt', { tabId: typeof tabId === 'string' ? tabId : '' }),
+  hostChatEnd: (tabId) => ipcRenderer.invoke('hostChat:end', { tabId: typeof tabId === 'string' ? tabId : '' }),
+  /** A phone tab's approvals or status changed: ({tabId}). Returns an unsubscribe. */
+  onHostChatEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('hostChat:event', listener);
+    return () => ipcRenderer.removeListener('hostChat:event', listener);
+  },
   /** B17 feedback on the current run (the phone's feedback form). Main cleans and caps it; the author is always Mati. Promise<{ok, id, status} | {ok:false, reason}>. */
   lunasworkFeedback: (runId, text) => ipcRenderer.invoke('lunaswork:feedback', {
     runId: typeof runId === 'string' ? runId : '',

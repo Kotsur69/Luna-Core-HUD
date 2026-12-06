@@ -110,6 +110,39 @@ export function mountLunasWorkAsk(root) {
     }
   }
 
-  ui.form.addEventListener('submit', submit);
-  return { dispose: () => ui.form.removeEventListener('submit', submit) };
+  // The history, as the phone shows it (questions asked there too). Rebuilt after each answer.
+  const history = document.createElement('ul');
+  history.className = 'lw-run__decisions lw-ask__history';
+  history.hidden = true;
+  ui.form.after(history);
+  async function loadHistory() {
+    if (typeof window.lunacore.lunasworkAskHistory !== 'function') return;
+    try {
+      const res = await window.lunacore.lunasworkAskHistory();
+      const items = res && res.ok && Array.isArray(res.items) ? res.items.slice().reverse() : [];
+      history.replaceChildren(...items.map((item) => {
+        const li = document.createElement('li');
+        li.className = 'lw-run__decision';
+        const q = document.createElement('span');
+        q.className = 'lw-run__decision-q';
+        q.textContent = item.question || '';
+        const a = document.createElement('span');
+        a.className = 'termcustom__hint';
+        a.textContent = item.answer || t(item.status === 'failed' ? 'lw.ask.err.failed' : 'lw.ask.thinking');
+        li.append(q, a);
+        return li;
+      }));
+      history.hidden = items.length === 0;
+    } catch {
+      // The history is a convenience: the box still works without it.
+    }
+  }
+  const submitThenRefresh = async (e) => {
+    await submit(e);
+    loadHistory();
+  };
+
+  ui.form.addEventListener('submit', submitThenRefresh);
+  loadHistory();
+  return { dispose: () => ui.form.removeEventListener('submit', submitThenRefresh) };
 }

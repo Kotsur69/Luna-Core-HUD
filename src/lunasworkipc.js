@@ -399,7 +399,23 @@ function registerAskIpc(ipcMain, ask) {
       return { ok: false, reason: 'failed' };
     }
   });
+
+  // The question list the phone shows (questions from the phone and the HUD), newest last.
+  if (typeof ask.items === 'function') {
+    ipcMain.handle('lunaswork:askHistory', () => {
+      try {
+        const items = ask.items();
+        return { ok: true, items: Array.isArray(items) ? items.slice(-ASK_HISTORY_SHOWN) : [] };
+      } catch (err) {
+        console.error('[lunaswork] askHistory failed:', err && err.message);
+        return { ok: false, reason: 'failed' };
+      }
+    });
+  }
 }
+
+// How many past questions the HUD shows under the Ask box.
+const ASK_HISTORY_SHOWN = 10;
 
 /** start / stop / status / steer / evidence of a run (src/lunaswork.js), and its event push. */
 function registerRunIpc({ ipcMain, controller, projectOf, isKnownProject, send, todos, runsRoot, openPath, playtestPass, now }) {

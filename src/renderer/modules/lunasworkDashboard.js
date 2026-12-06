@@ -25,7 +25,7 @@
 import { t } from './util.js';
 import { onLangChange } from './bus.js';
 import { lineChart, stackedBars } from './lifecharts.js';
-import { decisionText, elapsed, optionLabel } from './lunasworkPanel.js';
+import { decisionText, elapsed, optionLabel, wheelControls } from './lunasworkPanel.js';
 import { decisionAnswerControls, keepAnswerFocus, pruneDrafts } from './lunasworkDecisionAnswer.js';
 import { openLightbox } from './lightbox.js';
 
@@ -312,6 +312,46 @@ function assetCostBlock(est) {
   return wrap;
 }
 
+/**
+ * "Hand me the wheel" / "Hand back" on the dashboard too (the run panel and the
+ * phone have them): the same helper decides which button shows. Null without one.
+ */
+function wheelBlock(status, onDone) {
+  if (!status || !status.runId) return null;
+  const c = wheelControls(status);
+  if (c.hand.hidden && c.back.hidden) return null;
+  const row = el('div', 'lw-run__decision-actions');
+  const note = el('span', 'termcustom__hint');
+  note.setAttribute('role', 'status');
+  const press = async (fn, btn) => {
+    btn.disabled = true;
+    try {
+      const res = await window.lunacore[fn](status.runId);
+      if (!res || !res.ok) note.textContent = t('lw.err.failed');
+      onDone(res && res.ok ? res.status : null);
+    } catch {
+      note.textContent = t('lw.err.failed');
+      btn.disabled = false;
+    }
+  };
+  if (!c.hand.hidden) {
+    const hand = el('button', 'pad-send', t('lw.run.hand'));
+    hand.type = 'button';
+    hand.disabled = c.hand.disabled;
+    hand.addEventListener('click', () => press('lunasworkHandOver', hand));
+    row.append(hand);
+  }
+  if (!c.back.hidden) {
+    const back = el('button', 'pad-send', t(c.back.label));
+    back.type = 'button';
+    back.title = t(c.back.hint);
+    back.addEventListener('click', () => press('lunasworkHandBack', back));
+    row.append(back);
+  }
+  row.append(note);
+  return row;
+}
+
 /** The pending decisions, each with its answer buttons (lunasworkDecisionAnswer.js). */
 function decisionsBlock(status, { drafts, onAnswered }) {
   const list = status && Array.isArray(status.decisions) ? status.decisions : [];
@@ -400,8 +440,13 @@ export function mountLunasWorkDashboard(root) {
     const cardLabels = { opened: t('lw.dash.opened'), closed: t('lw.dash.closed') };
     const cards = chartBlock(cardLines(d.cards, cardLabels), { label: t('lw.dash.cardsChart'), min: 0 });
     const lighthouse = chartBlock(lighthouseLines(d.lighthouse, (c) => t(`lw.dash.lh.${c}`)), { label: t('lw.dash.lighthouse'), min: 0, max: 100 });
+    const wheel = wheelBlock(status, (next) => {
+      if (next) status = next;
+      keepAnswerFocus(paint);
+    });
     body.replaceChildren(
       summary,
+      ...(wheel ? [wheel] : []),
       kpis(d),
       section('lw.dash.timeline', timeline(d)),
       section('lw.dash.scores', scores || empty('lw.dash.noScores')),

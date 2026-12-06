@@ -333,6 +333,28 @@ function refusalBlock(pkg) {
   return box;
 }
 
+/** Ids of the packages Retry can take again (tested through the board). */
+export const retryableIds = (p) => (p && Array.isArray(p.packages) ? p.packages.filter((pkg) => RETRYABLE.has(pkg.state)).map((pkg) => pkg.id) : []);
+
+/** "Retry all": every stalled / closed / killed package, one at a time - what the phone's Retry does. */
+function retryAllRow(ids) {
+  const row = el('div', 'orchestra__options');
+  const btn = el('button', 'pad-send', t('orch.retryAll', { n: ids.length }));
+  btn.type = 'button';
+  btn.disabled = phase !== 'idle' || busyPkg !== null;
+  btn.addEventListener('click', retryAll);
+  row.append(btn);
+  return row;
+}
+
+async function retryAll() {
+  // Each retry may reopen a tab or reinstall in its worktree: one after the other.
+  for (const id of retryableIds(plan)) {
+    if (!plan || phase !== 'idle') break;
+    await retry(id); // eslint-disable-line no-await-in-loop
+  }
+}
+
 /** After the run: wrap it up by hand (integrate + clean up + report). */
 function finishRow() {
   const row = el('div', 'orchestra__options');
@@ -602,6 +624,8 @@ function renderPlan() {
   const running = plan.packages.some(isActive);
   if (!plan.started && !plan.scheduledAt && !plan.errors.length) body.append(startOptions());
   if (plan.scheduledAt) body.append(scheduledRow());
+  const again = plan.started ? retryableIds(plan) : [];
+  if (again.length) body.append(retryAllRow(again));
   if (plan.started && !running && plan.packages.some((p) => p.state !== 'pending')) body.append(finishRow());
   const integ = integrationText();
   if (integ) body.append(integ);

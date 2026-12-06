@@ -56,6 +56,9 @@ const CARD_FIELDS = ['tool', 'summary', 'preview'];
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
+/** A prompt or follow-up the session accepts: non-blank, at most MAX_PROMPT characters. */
+const validPrompt = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_PROMPT;
+
 /**
  * The absolute path of the claude CLI from the absolute PATH entries, never
  * a bare 'claude': on Windows a bare name is looked up in the child's cwd
@@ -578,7 +581,6 @@ function createHostChat(deps) {
     return { status: resume ? 'resumed' : 'started', sessionId };
   }
 
-  const validPrompt = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_PROMPT;
   const full = () => live.size >= maxSessions;
 
   function liveSession(p) {
@@ -675,6 +677,25 @@ function createHostChat(deps) {
       'chat.end': end,
       'chat.resume': resume,
     },
+    /**
+     * The card this host emitted for a pending approval (a copy), or null.
+     * For the HUD (src/hostchatipc.js): main answers with its own card, never
+     * one the renderer supplies, so chat.approve's sameCard check still holds.
+     */
+    pendingCard(requestId) {
+      if (typeof requestId !== 'string') return null;
+      for (const s of live.values()) {
+        const p = s.pending.get(requestId);
+        if (p) return p.card ? { ...p.card } : null;
+      }
+      return null;
+    },
+    /** A live session's pending approval cards (copies), oldest first; null = no such live session. */
+    pending(sessionId) {
+      const s = typeof sessionId === 'string' ? live.get(sessionId) : null;
+      if (!s) return null;
+      return [...s.pending.values()].filter((p) => isObject(p.card)).map((p) => ({ ...p.card }));
+    },
     /** For the heartbeat: [{id, repoId, status}]. */
     sessions: () => [...live.values()].map((s) => ({ id: s.id, repoId: s.repoId, status: s.status || 'working' })),
     /** HUD tabs: fn(sessionId, kind, data, {repoId, name}); returns an unsubscribe. */
@@ -707,6 +728,11 @@ module.exports = {
   toolPreview,
   shownPath,
   permissionResponse,
+  validPrompt,
   MAX_SESSIONS,
+  MAX_PROMPT,
   MODES,
+  DECISIONS,
+  SESSION_RE,
+  REQUEST_RE,
 };

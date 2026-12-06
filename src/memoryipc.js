@@ -72,6 +72,7 @@
 'use strict';
 
 const { listInbox, approve, reject, update, makeGlobal } = require('./memoryinbox');
+const { rejectReason } = require('./hostmemory');
 const { MAX_BODY, MAX_TITLE, finalScore, usageRecommendation, splitKey } = require('./memoryrecord');
 const { recentUsage } = require('./memoryuse');
 const { scan } = require('./memorystore');
@@ -245,8 +246,9 @@ function registerMemoryIpc({
    * A rejection (an inbox reject, an auto-accept undone) also goes to the shield, in the background;
    * an approval makes the shield forget the rejections it is close to (src/memoryshield.js).
    */
-  const decided = (ev, record) => {
-    if (log) log.add(decisionEvent(ev, record));
+  // `reason`: the rejection chip, as the phone logs it (src/hostmemory.js decided).
+  const decided = (ev, record, reason = null) => {
+    if (log) log.add({ ...decisionEvent(ev, record), ...(reason ? { reason } : {}) });
     if (ev === 'rejected') rememberRejected(store(), record, now());
     if (ev === 'approved') forgetSimilar(store(), record);
   };
@@ -342,7 +344,15 @@ function registerMemoryIpc({
     }
   });
   ipcMain.handle('memory:approve', (_event, key) => guarded('approve', () => approve(dir(), keyOf(key), isoDate(now()), decided, { vectorOf: listedVectorOf })));
-  ipcMain.handle('memory:reject', (_event, key) => guarded('reject', () => reject(dir(), keyOf(key), decided, { vectorOf: listedVectorOf })));
+  // A bare key, or {key, reason}: the phone's rejection chip (hostmemory.rejectReason), logged with the decision.
+  ipcMain.handle('memory:reject', (_event, req) => {
+    const withReason = !!req && typeof req === 'object' && !Array.isArray(req);
+    if (withReason && Object.keys(req).some((k) => k !== 'key' && k !== 'reason')) return { ok: false, reason: 'bad-key' };
+    const why = withReason ? rejectReason(req.reason) : { reason: null };
+    if (why.error) return { ok: false, reason: 'bad-reason' };
+    const key = keyOf(withReason ? req.key : req);
+    return guarded('reject', () => reject(dir(), key, (ev, record) => decided(ev, record, why.reason), { vectorOf: listedVectorOf }));
+  });
   ipcMain.handle('memory:update', (_event, req) => {
     const edits = cleanEdits(req && req.edits);
     if (!edits) return { ok: false, reason: 'bad-edits' };

@@ -33,6 +33,7 @@ import { statsLine, captureLine, searchLine, flagLine, graveLine } from './memor
 import { createCheckFlow, checkReasonKey } from './memorycheckview.js';
 import { createConsolidateFlow } from './memoryconsolidateview.js';
 import { createOriginDrawer } from './memoryorigin.js';
+import { memorySearchBlock } from './memorysearchview.js';
 
 export { statsLine, searchLine, flagLine, graveLine };
 
@@ -104,6 +105,11 @@ function button(cls, label, onClick) {
   b.addEventListener('click', onClick);
   return b;
 }
+
+/** The phone's rejection chips (mobile/src/memorymodel.js REJECT_REASONS). */
+export const REJECT_REASONS = Object.freeze(['too-vague', 'duplicate', 'temporary', 'wrong']);
+// memory key -> the reason picked for it, until the card goes away.
+const pickedReasons = new Map();
 
 /** The short name of a project key: its last segment, or "global". */
 export const projectLabel = (project) => String(project || '').split('/').pop() || '';
@@ -255,8 +261,19 @@ function entry(item) {
     const global = isGlobal(item) ? null : button('port-btn mem-inbox__btn', t('mem.inbox.makeGlobal'), () => promote(item.key));
     const toTodo = todoButton({ global: isGlobal(item), off, onClick: () => todo.open(item.key) });
     // The destructive action sits apart from the others.
-    const reject = button('port-btn port-btn--kill mem-inbox__btn mem-inbox__btn--reject', t('mem.inbox.reject'), () => decide(item.key, 'memoryInboxReject'));
-    const buttons = [approve, edit, ...(global ? [global] : []), toTodo, reject];
+    // The phone's rejection chips, as a picker beside Reject: the reason is logged with the decision.
+    const why = el('select', 'mem-inbox__reason');
+    why.setAttribute('aria-label', t('mem.inbox.reason'));
+    for (const r of ['', ...REJECT_REASONS]) {
+      const opt = el('option', '', t(r ? `mem.inbox.reason.${r}` : 'mem.inbox.reason.none'));
+      opt.value = r;
+      why.append(opt);
+    }
+    // A picked reason survives a repaint between choosing it and pressing Reject.
+    why.value = pickedReasons.get(item.key) || '';
+    why.addEventListener('change', () => pickedReasons.set(item.key, why.value));
+    const reject = button('port-btn port-btn--kill mem-inbox__btn mem-inbox__btn--reject', t('mem.inbox.reject'), () => decide(item.key, 'memoryInboxReject', item.key, why.value || undefined));
+    const buttons = [approve, edit, ...(global ? [global] : []), toTodo, why, reject];
     for (const b of buttons) b.disabled = off;
     const actions = el('div', 'mem-inbox__actions');
     actions.append(...buttons);
@@ -585,9 +602,18 @@ function render(res, review, all, graves, focusKey, focusIndex, focusTab) {
   const keys = tab === 'all' || tab === 'graveyard' ? null : el('p', 'hint mem-inbox__keys', t(tab === 'review' ? 'mem.inbox.keys.review' : 'mem.inbox.keys.inbox'));
   // An open draft locks the section: its repaint would throw the typed text away.
   const autoPart = tab !== 'inbox' ? null : autoSection(res.auto, { onToggle: toggleAuto, onUndo: undoAuto, busy, switching: switching || editing !== null, error: autoError });
-  overlay.body.replaceChildren(bar, tab === 'inbox' || tab === 'review' ? origin.wrap(panel) : panel, ...(autoPart ? [autoPart] : []), foot, ...(stats ? [el('p', 'hint', stats)] : []), ...(searchNote ? [searchNote] : []), ...(keys ? [keys] : []));
+  // The search box (PC first: the phone had it) stays the same node across repaints;
+  // re-inserting it blurs a focused input, so the focus and caret are put back.
+  const finder = typeof window.lunacore.memorySearch === 'function' ? memorySearchBlock() : null;
+  const typing = finder && finder.contains(document.activeElement) ? document.activeElement : null;
+  const caret = typing && typeof typing.selectionStart === 'number' ? [typing.selectionStart, typing.selectionEnd] : null;
+  overlay.body.replaceChildren(bar, ...(finder ? [finder] : []), tab === 'inbox' || tab === 'review' ? origin.wrap(panel) : panel, ...(autoPart ? [autoPart] : []), foot, ...(stats ? [el('p', 'hint', stats)] : []), ...(searchNote ? [searchNote] : []), ...(keys ? [keys] : []));
   const selectedTab = bar.querySelector('[aria-selected="true"]');
   if (focusTab) selectedTab.focus();
+  else if (typing && typing.isConnected) {
+    typing.focus();
+    if (caret) typing.setSelectionRange(caret[0], caret[1]);
+  }
   else if (list && (focusKey !== undefined || focusIndex !== undefined)) refocus(list, focusKey, focusIndex || 0, selectedTab);
 }
 

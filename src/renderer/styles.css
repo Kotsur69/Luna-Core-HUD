@@ -5465,6 +5465,32 @@ section.orchestra__planrun {
 }
 .lw-run__decision-kind { color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; }
 .lw-run__decision-q { word-break: break-word; }
+/* Git station: fetch all + clone from URL (modules/git.js). */
+.git-tools { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-1); }
+.git-clone { display: flex; gap: var(--space-1); }
+.git-clone .mc-input { flex: 1 1 auto; min-width: 0; }
+/* Memory search box (modules/memorysearchview.js) and the reject reason picker. */
+.mem-search { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
+.mem-search__form { display: flex; gap: var(--space-1); }
+.mem-search__form .mc-input { flex: 1 1 auto; min-width: 0; }
+.mem-search__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.mem-search__hit { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1); border: 1px solid var(--edge-glow); border-radius: 6px; }
+.mem-search__body { margin: 0; word-break: break-word; }
+.mem-inbox__reason { max-width: 9rem; }
+/* Controls for a phone-started session's tab (modules/hostchatcontrols.js). */
+.hostchat-controls {
+  position: fixed; left: 50%; bottom: var(--space-3); transform: translateX(-50%);
+  width: min(720px, calc(100vw - 2 * var(--space-3))); max-height: 45vh; overflow: auto; z-index: 40;
+  display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2);
+  background: var(--panel-bg, rgba(10, 7, 16, 0.92)); border: 1px solid var(--edge-glow); border-radius: 8px;
+}
+.hostchat-controls__title { color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.8em; }
+.hostchat-controls__card { display: flex; flex-direction: column; gap: 4px; padding: var(--space-1); border: 1px solid var(--edge-glow); border-radius: 6px; }
+.hostchat-controls__tool { font-weight: 600; }
+.hostchat-controls__summary { word-break: break-word; }
+.hostchat-controls__preview { margin: 0; max-height: 8em; overflow: auto; white-space: pre-wrap; font-size: 0.85em; opacity: 0.85; }
+.hostchat-controls__row { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
+.hostchat-controls__row .mc-input { flex: 1 1 14rem; min-width: 0; }
 /* Answer buttons + free-text box of a pending decision (modules/lunasworkDecisionAnswer.js). */
 .lw-run__decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
 .lw-run__decision-free { display: flex; gap: var(--space-1); flex: 1 1 16rem; min-width: 0; }
