@@ -1258,6 +1258,12 @@ function createLunasWork(deps) {
       if (isObj(res) && res.ok === true && Array.isArray(res.displaced) && res.displaced.length) {
         logEvent(`checkout updated; moved files the editor wrote on its own aside (kept in .git/lunacore-displaced): ${res.displaced.slice(0, 5).join(', ').slice(0, 200)}`);
       }
+      if (isObj(res) && res.ok === true && Array.isArray(res.carried) && res.carried.length) {
+        logEvent(`checkout updated; lines appended to ${res.carried.slice(0, 5).join(', ').slice(0, 200)} were carried over (next pack commit)`);
+      }
+      if (isObj(res) && res.ok === true && Array.isArray(res.kept) && res.kept.length) {
+        logEvent(`checkout updated, but the appended lines of ${res.kept.slice(0, 5).join(', ').slice(0, 200)} could not be written back: kept in .git/lunacore-displaced`);
+      }
     } catch (err) {
       logEvent(`checkout not updated: ${errText(err).slice(0, 200)}`);
     }

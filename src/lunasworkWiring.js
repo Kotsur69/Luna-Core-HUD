@@ -165,32 +165,195 @@ async function syncCheckout(repoPath, opts = {}) {
   }
   const changed = await changedInTheWay(repoPath);
   if (!changed.ok) return { ok: false, detail: `no fast-forward: ${changed.err}` };
-  // Only a modified editor file is set aside; anything else (added, deleted, any other file) is someone's work.
+  // Only a modified editor file is set aside, and only a pure append to a design/
+  // doc is carried over; anything else (added, deleted, any other edit) is someone's work.
   const editorCopies = changed.modified.filter(isEditorSerialized);
-  const ownWork = [...changed.modified.filter((p) => !isEditorSerialized(p)), ...changed.other];
+  const docs = changed.modified.filter((p) => !isEditorSerialized(p) && isDesignDoc(p));
+  const appendRels = (list) => list.map((a) => a.rel).sort().join('\n');
+  const outside = await designAppends(repoPath, docs);
+  const carriedSet = new Set(outside.map((a) => a.rel));
+  const ownWork = [...changed.modified.filter((p) => !isEditorSerialized(p) && !carriedSet.has(p)), ...changed.other];
   if (ownWork.length) {
     return { ok: false, detail: `no fast-forward: local changes in the way: ${ownWork.slice(0, MAX_LISTED_PATHS).join(', ')}` };
   }
   const around = typeof opts.aroundChange === 'function' ? opts.aroundChange : (step) => step();
   let displaced = [];
+  let carried = [];
+  let kept = [];
   const merged = await around(async () => {
+    // Read again inside the wrap: LunaCore may have appended another line while the editor was parked.
+    const appends = outside.length ? await designAppends(repoPath, docs) : [];
+    if (appendRels(appends) !== appendRels(outside)) return { ok: false, err: `a design/ file changed while syncing: ${docs.join(', ')}` };
+    // On disk before HEAD's copy replaces the file: a crash mid-sync never loses the appended text.
+    const backup = await backupAppends(repoPath, appends);
+    if (!backup.ok) return { ok: false, err: backup.err };
     // Inside the wrap: the parked editor cannot regenerate or re-save a file between the move and the merge.
     const moved = await displaceFiles(repoPath, [...inTheWay.paths, ...editorCopies]);
-    const undo = (failed) => ({ ok: false, err: `${failed.err}${putBack(repoPath, moved)}` });
+    let checkedOut = false;
+    const undo = (failed) => ({
+      ok: false,
+      err: `${failed.err}${putBack(repoPath, moved)}${checkedOut ? restoreAppends(repoPath, appends) : ''}${dropBackups(backup.files)}`,
+    });
     if (!moved.ok) return undo(moved);
-    // A moved tracked file reads as deleted: put HEAD's copy back so the fast-forward can update it.
-    // Literal pathspecs: a Unity name like Foo[1].prefab must never glob over other edited files.
-    if (editorCopies.length) {
-      const restored = await git(repoPath, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...editorCopies]);
+    // A moved tracked file reads as deleted, a carried append as modified: put HEAD's
+    // copy back so the fast-forward can update it. Literal pathspecs: a Unity name
+    // like Foo[1].prefab must never glob over other edited files.
+    const toRestore = [...editorCopies, ...appends.map((a) => a.rel)];
+    if (toRestore.length) {
+      checkedOut = appends.length > 0;
+      const restored = await git(repoPath, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...toRestore]);
       if (!restored.ok) return undo(restored);
     }
     const ff = await git(repoPath, ['merge', '--ff-only', 'FETCH_HEAD']);
     if (!ff.ok) return undo(ff);
     displaced = moved.paths;
+    ({ carried, kept } = reapplyAppends(repoPath, appends, backup.files));
     return ff;
   });
   if (!merged.ok) return { ok: false, detail: `no fast-forward: ${merged.err}` };
-  return displaced.length ? { ok: true, displaced } : { ok: true };
+  return {
+    ok: true,
+    ...(displaced.length ? { displaced } : {}),
+    ...(carried.length ? { carried } : {}),
+    ...(kept.length ? { kept } : {}),
+  };
+}
+
+// ---- carried appends -----------------------------------------------------------------
+//
+// LunaCore appends to its design pack in the checkout between pack commits (a
+// DECISIONS.md line per answered decision, src/lunasworkPack.applyWrite). When
+// the merge changes the same file, that one line used to block every later
+// fast-forward (run lwmxazvgyn: the playtest got a checkout 6 commits old). A
+// local copy that is HEAD's copy plus text at the end is carried: HEAD's copy
+// goes back, the fast-forward runs, the added text is appended to the new copy
+// and waits for the next pack commit. Any other edit still blocks the sync.
+
+const isDesignDoc = (rel) => rel.startsWith(`${pack.DESIGN_DIR}/`) && !rel.slice(pack.DESIGN_DIR.length + 1).includes('/') && rel.endsWith('.md');
+const toLf = (text) => text.replace(/\r\n/g, '\n');
+// A pack doc is a few hundred KB at most; the blob read gets room to spare.
+const BLOB_MAX_BYTES = 16 * 1024 * 1024;
+
+/** HEAD's copy of `rel`, untrimmed, or null. */
+function headBlob(repoPath, rel) {
+  return new Promise((resolve) => {
+    execFile('git', ['show', `HEAD:${rel}`], { cwd: repoPath, timeout: GIT_TIMEOUT_MS, windowsHide: true, maxBuffer: BLOB_MAX_BYTES }, (err, stdout) =>
+      resolve(err ? null : String(stdout)),
+    );
+  });
+}
+
+/**
+ * The design docs whose local copy is HEAD's copy with text added at the end
+ * (line endings aside), with that text, HEAD's text (LF) and the local bytes.
+ * @returns {Promise<{rel:string, tail:string, base:string, original:string}[]>}
+ */
+async function designAppends(repoPath, paths) {
+  const out = [];
+  for (const rel of paths) {
+    const head = await headBlob(repoPath, rel); // eslint-disable-line no-await-in-loop
+    let original;
+    try {
+      original = fs.readFileSync(path.join(repoPath, rel), 'utf8');
+    } catch {
+      continue; // unreadable: left to the normal refusal
+    }
+    if (head === null) continue;
+    const base = toLf(head);
+    const local = toLf(original);
+    if (!local.startsWith(base) || !local.slice(base.length).trim()) continue;
+    out.push({ rel, tail: local.slice(base.length).replace(/^\n+/, ''), base, original });
+  }
+  return out;
+}
+
+/** `text` with `more` added on a line of its own, in `text`'s line endings. */
+function appendText(text, more) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const sep = text === '' || text.endsWith('\n') ? '' : eol;
+  return `${text}${sep}${more.replace(/\r\n/g, '\n').replace(/\n/g, eol)}`;
+}
+
+/**
+ * Each tail as <git dir>/lunacore-displaced/<stamp>/<rel>.append, written
+ * before HEAD's copy replaces the file. The real git dir: in a worktree
+ * `.git` is a file.
+ * @returns {Promise<{ok:true, files:Map<string,string>}|{ok:false, err:string}>}
+ */
+async function backupAppends(repoPath, appends) {
+  const files = new Map();
+  if (!appends.length) return { ok: true, files };
+  const gitDir = await git(repoPath, ['rev-parse', '--absolute-git-dir']);
+  if (!gitDir.ok || !gitDir.out) return { ok: false, err: `git dir not found: ${gitDir.err}` };
+  const target = path.join(gitDir.out, 'lunacore-displaced', `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+  try {
+    for (const a of appends) {
+      const file = path.join(target, `${a.rel}.append`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, a.tail, 'utf8');
+      files.set(a.rel, file);
+    }
+  } catch (err) {
+    dropBackups(files);
+    return { ok: false, err: `could not back up the appended lines: ${err.message}` };
+  }
+  return { ok: true, files };
+}
+
+/** Removes backups that are no longer needed. Returns '' (a note slot for undo). */
+function dropBackups(files) {
+  for (const file of files.values()) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // A leftover backup only costs disk space; the text is safe either way.
+    }
+  }
+  return '';
+}
+
+/**
+ * After HEAD's copy went in and the fast-forward then failed: each carried
+ * file gets its local text back, plus any line appended to HEAD's copy in
+ * the meantime. A file that is neither is left alone (its backup stays).
+ * Returns a note for the error.
+ */
+function restoreAppends(repoPath, appends) {
+  const failed = [];
+  for (const a of appends) {
+    const file = path.join(repoPath, a.rel);
+    try {
+      const now = toLf(fs.readFileSync(file, 'utf8'));
+      if (!now.startsWith(a.base)) throw new Error('changed');
+      const extra = now.slice(a.base.length).replace(/^\n+/, '');
+      fs.writeFileSync(file, extra.trim() ? appendText(a.original, extra) : a.original, 'utf8');
+    } catch {
+      failed.push(a.rel);
+    }
+  }
+  return failed.length ? `; could not put back the appended lines of ${failed.join(', ')} (kept in .git/lunacore-displaced)` : '';
+}
+
+/**
+ * After the fast-forward: each tail appended to the new copy, in its line
+ * endings, and its backup removed. A tail that cannot be written keeps its
+ * backup, named in `kept`.
+ * @returns {{carried:string[], kept:string[]}}
+ */
+function reapplyAppends(repoPath, appends, backups) {
+  const carried = [];
+  const kept = [];
+  for (const a of appends) {
+    const file = path.join(repoPath, a.rel);
+    try {
+      fs.writeFileSync(file, appendText(fs.readFileSync(file, 'utf8'), a.tail), 'utf8');
+      carried.push(a.rel);
+      dropBackups(new Map([[a.rel, backups.get(a.rel)]].filter(([, f]) => f)));
+    } catch {
+      kept.push(a.rel);
+    }
+  }
+  return { carried, kept };
 }
 
 // How many blocking paths a refusal names (the run log line is capped anyway).

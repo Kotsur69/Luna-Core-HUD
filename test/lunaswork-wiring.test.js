@@ -291,6 +291,157 @@ test('syncCheckout never sets aside a modified non-Unity file the merge changes:
   }
 });
 
+test("syncCheckout carries LunaCore's own append to a design/ file over a merge that changes it too", async () => {
+  // Run lwmxazvgyn: Mati answered a decision mid-iteration, its DECISIONS.md line
+  // went into the checkout, the merge changed DECISIONS.md too, and the playtest
+  // got a checkout 6 commits old.
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.appendFileSync(path.join(r.checkout, rel), '- answered by Mati\n');
+    const merged = r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- from the pack commit\n');
+    const wrapped = [];
+    const res = await syncCheckout(r.checkout, {
+      aroundChange: async (step) => {
+        wrapped.push(true);
+        return step();
+      },
+    });
+    assert.deepEqual(res, { ok: true, carried: [rel] });
+    assert.equal(wrapped.length, 1);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), merged);
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions\n- one\n- from the pack commit\n- answered by Mati\n');
+    assert.equal(git(r.checkout, 'status', '--porcelain'), `M ${rel}`, 'the line waits for the next pack commit');
+    const kept = path.join(r.checkout, '.git', 'lunacore-displaced');
+    const leftovers = fs.existsSync(kept) ? fs.readdirSync(kept, { recursive: true }).filter((f) => String(f).endsWith('.append')) : [];
+    assert.deepEqual(leftovers, [], 'the backup is removed once the line is written back');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout keeps a line LunaCore appends while the editor is parked (read again inside the wrap)', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.appendFileSync(path.join(r.checkout, rel), '- answered A\n');
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- two\n');
+    const res = await syncCheckout(r.checkout, {
+      aroundChange: async (step) => {
+        // Another decision answered during the park.
+        fs.appendFileSync(path.join(r.checkout, rel), '- answered B\n');
+        return step();
+      },
+    });
+    assert.deepEqual(res, { ok: true, carried: [rel] });
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions\n- one\n- two\n- answered A\n- answered B\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout refuses when a carried file stops being a pure append during the park', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.appendFileSync(path.join(r.checkout, rel), '- answered A\n');
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- two\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    const res = await syncCheckout(r.checkout, {
+      aroundChange: async (step) => {
+        fs.writeFileSync(path.join(r.checkout, rel), '# Decisions, edited by hand\n');
+        return step();
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.detail, /changed while syncing/);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions, edited by hand\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout carries an append whose working copy has CRLF line endings (autocrlf checkout)', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.writeFileSync(path.join(r.checkout, rel), '# Decisions\r\n- one\r\n- answered\r\n');
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- two\n');
+    const res = await syncCheckout(r.checkout);
+    assert.deepEqual(res, { ok: true, carried: [rel] });
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions\n- one\n- two\n- answered\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout never carries a design/ edit that is not a pure append: refused, the file left as it was', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.writeFileSync(path.join(r.checkout, rel), '# Decisions\n- one, rewritten\n- more\n');
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- two\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    const res = await syncCheckout(r.checkout);
+    assert.equal(res.ok, false);
+    assert.match(res.detail, /local changes in the way: design\/DECISIONS\.md/);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions\n- one, rewritten\n- more\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout carries appends only in design/: an appended app.js is still local work', async () => {
+  const r = setupRepos();
+  try {
+    fs.appendFileSync(path.join(r.checkout, 'app.js'), 'more\n');
+    r.pushFromElsewhere('v2\n');
+    const res = await syncCheckout(r.checkout);
+    assert.equal(res.ok, false);
+    assert.match(res.detail, /local changes in the way: app\.js/);
+    assert.equal(read(path.join(r.checkout, 'app.js')), 'v1\nmore\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('syncCheckout puts a carried append back when the fast-forward then fails', async () => {
+  const r = setupRepos();
+  try {
+    const rel = 'design/DECISIONS.md';
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n');
+    assert.deepEqual(await syncCheckout(r.checkout), { ok: true });
+    fs.appendFileSync(path.join(r.checkout, rel), '- answered\n');
+    r.pushNewFileFromElsewhere(rel, '# Decisions\n- one\n- two\n');
+    r.pushNewFileFromElsewhere('notes.txt', 'theirs\n');
+    const before = git(r.checkout, 'rev-parse', 'HEAD');
+    const blocker = path.join(r.checkout, 'notes.txt');
+    const res = await syncCheckout(r.checkout, {
+      aroundChange: async (step) => {
+        fs.writeFileSync(blocker, 'mine\n');
+        return step();
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(git(r.checkout, 'rev-parse', 'HEAD'), before);
+    assert.equal(read(path.join(r.checkout, rel)), '# Decisions\n- one\n- answered\n', 'the local line is back');
+  } finally {
+    await r.done();
+  }
+});
+
 test('syncCheckout never moves an untracked non-.meta file the merge adds: it reports it and leaves the checkout', async () => {
   const r = setupRepos();
   try {
