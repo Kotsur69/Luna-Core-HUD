@@ -121,7 +121,7 @@ const CONTROL_KINDS = new Set(['permission', 'decision', 'status']);
 
 /**
  * onControl(tabId): the tab's pending approvals or status changed - main
- * tells the renderer, whose control strip (modules/hostchatcontrols.js)
+ * tells the renderer, whose phone chip + panel (modules/hostchatcontrols.js)
  * then asks again (src/hostchatipc.js). Optional.
  */
 function createHostChatTabs({ open, isOpen, write, end, lang = () => 'en', onControl = () => {} }) {

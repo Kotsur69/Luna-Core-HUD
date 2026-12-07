@@ -1079,6 +1079,17 @@
           <span class="hub-chip__mark" aria-hidden="true">!</span>
           <span id="hub-count" class="hub-chip__badge" hidden>0</span>
         </button>
+        <!-- Phone session chip (modules/hostchatcontrols.js): opens the panel
+             that drives a chat started from the phone - approvals, message,
+             Interrupt / End. Dim with no live phone session; the badge counts
+             approvals waiting, hidden at 0. Static markup. -->
+        <button id="phone-open" class="palette-chip hub-chip phone-chip" data-i18n-title="hostchat.chip.title" title="Sesja z telefonu - zatwierdzenia i sterowanie z PC" aria-label="Sesja z telefonu" aria-expanded="false">
+          <svg class="phone-chip__icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <line x1="10.5" y1="18" x2="13.5" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span id="phone-count" class="hub-chip__badge" hidden>0</span>
+        </button>
         <!-- Mission Control (mail cleanup + calendar), same discoverability
              rationale as the chips above. -->
         <button id="mission-open" class="palette-chip" data-i18n-title="mc.chip.title" title="Mission Control - poczta, kalendarz, telemetria, newsy (Ctrl+Shift+M)">

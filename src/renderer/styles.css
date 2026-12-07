@@ -5478,13 +5478,43 @@ section.orchestra__planrun {
 .mem-search__body { margin: 0; word-break: break-word; }
 .mem-inbox__reason { max-width: 9rem; }
 /* Controls for a phone-started session's tab (modules/hostchatcontrols.js). */
+/* Phone session chip (modules/hostchatcontrols.js): reuses .hub-chip for the
+   accent, the open glow and the badge. Dim until a phone session is live. */
+.phone-chip { gap: var(--space-1); }
+.phone-chip__icon { display: block; }
+.phone-chip:not(.is-live) { opacity: 0.55; }
+.phone-chip:not(.is-live):hover,
+.phone-chip:not(.is-live)[aria-expanded='true'] { opacity: 1; }
+/* Its panel: anchored under the chip (top / right set in JS), same glass
+   surface and layer as the hub drawer, below the modal overlays (100). */
 .hostchat-controls {
-  position: fixed; left: 50%; bottom: var(--space-3); transform: translateX(-50%);
-  width: min(720px, calc(100vw - 2 * var(--space-3))); max-height: 45vh; overflow: auto; z-index: 40;
-  display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2);
-  background: var(--panel-bg, rgba(10, 7, 16, 0.92)); border: 1px solid var(--edge-glow); border-radius: 8px;
+  position: fixed; z-index: 95;
+  width: min(440px, calc(100vw - 2 * var(--space-3))); max-height: min(70vh, 640px); overflow: auto;
+  display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3);
+  background: var(--surface-panel); color: var(--text);
+  -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
+  border: var(--border-w) solid var(--edge-glow); border-radius: 8px;
+  box-shadow: 0 12px 32px -16px var(--glow);
+  transform-origin: top right;
+  animation: phone-panel-in var(--dur-fast) var(--ease-smooth);
 }
-.hostchat-controls__title { color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.8em; }
+/* Without this the flex `display` above beats [hidden]: the old strip showed 24/7. */
+.hostchat-controls[hidden],
+.hostchat-controls [hidden] { display: none; }
+.hostchat-controls:focus { outline: none; }
+@keyframes phone-panel-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
+.hostchat-controls__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.hostchat-controls__title { margin: 0; color: var(--warn); text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.8em; font-weight: 700; }
+.hostchat-controls__close {
+  min-width: 1.75rem; min-height: 1.75rem; border: var(--border-w) solid transparent; border-radius: 6px;
+  background: none; color: var(--text); opacity: 0.7; cursor: pointer;
+}
+.hostchat-controls__close:hover { opacity: 1; border-color: var(--edge-glow); }
+.hostchat-controls__close:focus-visible { opacity: 1; outline: 2px solid var(--edge-glow); outline-offset: 1px; }
+.hostchat-controls__empty { margin: 0; }
+.hostchat-controls__cards { display: flex; flex-direction: column; gap: var(--space-1); }
+.hostchat-controls__cards:empty { display: none; }
+.hostchat-controls__end { color: var(--bad); }
 .hostchat-controls__card { display: flex; flex-direction: column; gap: 4px; padding: var(--space-1); border: 1px solid var(--edge-glow); border-radius: 6px; }
 .hostchat-controls__tool { font-weight: 600; }
 .hostchat-controls__summary { word-break: break-word; }

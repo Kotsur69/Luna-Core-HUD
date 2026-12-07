@@ -35,6 +35,7 @@ import { mountHighlightsChip } from './highlights.js';
 import { mountMissionChip } from './missionpanel.js';
 import { mountLifeChip } from './lifepanel.js';
 import { mountHubChip } from './hubicon.js';
+import { mountPhoneChip } from './hostchatcontrols.js';
 import { mountUpdateChip } from './update.js';
 import { mountKeepAwakeChip } from './keepawake.js';
 
@@ -54,6 +55,7 @@ defineWidget({
     mountLibrariesChip(root);
     mountAskChip(root);
     mountHubChip(root);
+    mountPhoneChip(root);
     mountMissionChip(root);
     mountLifeChip(root);
     mountHighlightsChip(root);
