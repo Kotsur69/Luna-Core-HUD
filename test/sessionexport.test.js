@@ -282,3 +282,19 @@ test('buildFrontmatter meta overrides win over transcript-derived values', () =>
   assert.match(fm, /project: Renamed/);
   assert.match(fm, /session: override/);
 });
+
+test('sessionExport handles macOS POSIX cwd and file paths cleanly', () => {
+  const macPrompt = userPrompt('check mac path', { cwd: '/Users/mati/Documents/Repos/Luna-Core-HUD' });
+  const md = transcriptToMarkdown(
+    jsonl(
+      macPrompt,
+      assistantToolUse('m1', 'Read', { file_path: '/Users/mati/Documents/Repos/Luna-Core-HUD/src/platform.js' }),
+      toolResult('m1', 'line1\r\nline2\r\nline3'),
+      assistantText('looks good'),
+    ),
+  );
+  assert.match(md, /project: Luna-Core-HUD/);
+  assert.match(md, /cwd: \/Users\/mati\/Documents\/Repos\/Luna-Core-HUD/);
+  assert.match(md, /<details><summary>🔧 Read · src\/platform\.js<\/summary>/);
+  assert.equal(truncateResult('a\r\nb\r\nc').text, 'a\nb\nc');
+});

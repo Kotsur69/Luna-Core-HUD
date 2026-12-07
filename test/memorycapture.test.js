@@ -858,3 +858,20 @@ test('a capture tick buries a candidate that means what a rejected memory meant;
   const buried = readGraveyard(graveyardPath(configDir), NOW);
   assert.deepEqual(buried.map((e) => [e.reason, e.record.title]), [['similar to rejected: Junction node_modules into worktrees', 'Symlink the dependencies from the main checkout']]);
 });
+
+test('darwin/POSIX paths: transcriptKind accepts POSIX project dirs and realpath-prefixed roots (/var vs /private/var)', (t) => {
+  const s = agySetup(t);
+  const posixProjDir = path.join(s.claudeDir, '-Users-mati-Documents-Repos-app');
+  fs.mkdirSync(posixProjDir, { recursive: true });
+  const claudeFile = path.join(posixProjDir, '11112222-3333.jsonl');
+  fs.writeFileSync(claudeFile, session('macOS path test'));
+  assert.equal(transcriptKind(claudeFile, s.roots), 'claude');
+
+  // If the file path is canonicalized (e.g. /private/var/...) while roots use /var/..., it still passes.
+  const realClaude = fs.realpathSync.native(claudeFile);
+  assert.equal(transcriptKind(realClaude, s.roots), 'claude');
+
+  const agyFile = s.transcript(agySession('macOS agy realpath'));
+  const realAgy = fs.realpathSync.native(agyFile);
+  assert.equal(transcriptKind(realAgy, s.roots), 'agy');
+});

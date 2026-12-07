@@ -119,6 +119,20 @@ test('withRecallHook adds --settings to a plain claude launch only', () => {
     assert.equal(hook.withRecallHook(cmd, file), cmd, cmd);
   }
   assert.equal(hook.withRecallHook('claude', "C:\\it's\\file.json"), 'claude');
+
+  // macOS POSIX paths (including spaces in ~/Library/Application Support) and POSIX claude paths.
+  const macFile = '/Users/mati/Library/Application Support/LunaCore/config/recall-hook-s3.local.json';
+  assert.equal(
+    hook.withRecallHook('/usr/local/bin/claude --continue', macFile),
+    `/usr/local/bin/claude --continue --settings '${macFile}'`,
+  );
+  // Control chars and single quotes are never interpolated into POSIX sh/zsh single-quoted args.
+  assert.equal(hook.withRecallHook('claude', '/tmp/bad\0file.json'), 'claude');
+  assert.equal(hook.withRecallHook('claude', "/Users/o'hara/recall-hook-s3.local.json"), 'claude');
+  // The hook payload itself is HTTP (zero PowerShell/cmd syntax on macOS).
+  const settings = hook.hookSettings(URL, TOKEN);
+  assert.equal(settings.hooks.UserPromptSubmit[0].hooks[0].type, 'http');
+  assert.equal(JSON.stringify(settings).includes('powershell'), false);
 });
 
 test('memory:recall-set takes a boolean only, writes the switch and syncs; memory:inbox reports it', async (t) => {

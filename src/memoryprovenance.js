@@ -25,7 +25,7 @@ const path = require('path');
 const { GLOBAL, scoreOf } = require('./memoryrecord');
 const { sourceNotes, wordsOf } = require('./memoryextract');
 const { digestTranscript } = require('./memorydigest');
-const { parseSteps } = require('./agytranscript');
+const { parseSteps, AGY_TRANSCRIPT_FILES } = require('./agytranscript');
 const { scrub } = require('./hostscrub');
 
 /** How many levels of the chain are followed each way. */
@@ -231,8 +231,6 @@ const MAX_MATCHED_SHOWN = 12;
  */
 const SESSION_REF_RE = /^[A-Za-z0-9-]{8,64}$/;
 const RUN_REF_RE = /^[a-z0-9]{1,40}$/;
-/** agy's conversation transcripts, newest format first (src/agywatcher.js TRANSCRIPT_FILES). */
-const AGY_TRANSCRIPT_FILES = Object.freeze(['transcript_full.jsonl', 'transcript.jsonl']);
 
 const cutLine = (s) => (s.length > ORIGIN_LINE_CHARS ? `${s.slice(0, ORIGIN_LINE_CHARS).trimEnd()} ...` : s);
 /** Whether a path relative to a root stays inside it (a child named '..x' does). */

@@ -14,7 +14,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const {
+  PROJECTS_DIR,
+  SESSIONS_DIR,
+  encodeProjectDir,
+  projectTranscriptsDir,
+  claudeProjectsDir,
+  claudeSessionsDir,
+} = require('./observerPaths');
 // Model knowledge: the real context window + a short label for the tile.
 const { contextLimitFor, modelLabel, DEFAULT_CONTEXT_LIMIT } = require('./models');
 // Price table for session cost estimation (B4). Reads only from config/, no network.
@@ -166,14 +173,6 @@ function detectSignalEdges(scan, categories, showing) {
 // the transcript and the observed usage. Kept as a default value/export.
 const CONTEXT_LIMIT = DEFAULT_CONTEXT_LIMIT;
 
-// Directory where Claude Code keeps session transcripts (per project).
-const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
-
-// Where the CLI keeps one state file per running process, <pid>.json, holding
-// the session id that process is CURRENTLY on. /clear (and /resume) rewrite it
-// in place - same pid, new sessionId (verified live on claude 2.1.289).
-const SESSIONS_DIR = path.join(os.homedir(), '.claude', 'sessions');
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Parses one CLI state file; null when missing, unreadable or malformed. */
@@ -211,22 +210,6 @@ function findCliState(sessionId, dir) {
 const TAIL_BYTES = 128 * 1024;
 
 /**
- * Turns a working directory into the name of the directory where Claude Code
- * keeps its transcripts. The CLI encodes the path by replacing every
- * non-alphanumeric character with a hyphen, e.g.:
- *   C:\Users\mmazur\.local\bin  ->  C--Users-mmazur--local-bin
- * (the double hyphen comes from the separator + dot pair).
- *
- * This is the crux of handling multiple sessions at once: without it there is
- * no way to tell which transcript belongs to which tab.
- * @param {string} cwd
- * @returns {string}
- */
-function encodeProjectDir(cwd) {
-  return String(cwd || '').replace(/[^a-zA-Z0-9]/g, '-');
-}
-
-/**
  * Transcript files already claimed by live watchers.
  *
  * The transcript directory is keyed by FOLDER, and the file by SESSION - so
@@ -260,18 +243,18 @@ function listJsonl(dir) {
 }
 
 /** Finds the newest .jsonl file across the ~/.claude/projects tree. */
-function findNewestTranscript() {
+function findNewestTranscript(projectsDir = PROJECTS_DIR) {
   let newest = null;
   let newestMtime = 0;
   let projectDirs;
   try {
-    projectDirs = fs.readdirSync(PROJECTS_DIR, { withFileTypes: true });
+    projectDirs = fs.readdirSync(projectsDir, { withFileTypes: true });
   } catch {
     return null; // directory does not exist yet
   }
   for (const dirent of projectDirs) {
     if (!dirent.isDirectory()) continue;
-    const dir = path.join(PROJECTS_DIR, dirent.name);
+    const dir = path.join(projectsDir, dirent.name);
     let files;
     try {
       files = fs.readdirSync(dir);
@@ -1079,8 +1062,9 @@ class TranscriptWatcher {
     // now has an unknown duration (isLongTurn() treats that as "don't fire").
     this.turnStartedAt = 0;
     this.intervalMs = opts.intervalMs || 1500;
+    this.projectsDir = opts.projectsDir || PROJECTS_DIR;
     this.scopeDir = opts.cwd
-      ? path.join(PROJECTS_DIR, encodeProjectDir(opts.cwd))
+      ? projectTranscriptsDir(opts.cwd, { projectsDir: this.projectsDir })
       : null;
     // Session id we asked the CLI for via `--session-id`. The transcript is
     // named after it, so this turns file selection from a guess into a lookup.
@@ -1286,7 +1270,7 @@ class TranscriptWatcher {
       return this.pinned;
     }
 
-    if (!this.scopeDir) return findNewestTranscript();
+    if (!this.scopeDir) return findNewestTranscript(this.projectsDir);
 
     const free = listJsonl(this.scopeDir).filter((f) => !claimedTranscripts.has(f.full));
     const fresh = free.filter((f) => !this.baseline.has(f.full) || f.birthMs >= this.startedAt);
@@ -1297,7 +1281,7 @@ class TranscriptWatcher {
     if (pool.length === 0) {
       // Directory does not exist yet - as long as that holds, the old global
       // fallback cannot mix up sessions, since there are no other tabs on this folder.
-      return fs.existsSync(this.scopeDir) ? null : findNewestTranscript();
+      return fs.existsSync(this.scopeDir) ? null : findNewestTranscript(this.projectsDir);
     }
 
     pool.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -1414,6 +1398,11 @@ module.exports = {
   detectSignalEdges,
   TranscriptWatcher,
   encodeProjectDir,
+  PROJECTS_DIR,
+  SESSIONS_DIR,
+  claudeProjectsDir,
+  claudeSessionsDir,
+  projectTranscriptsDir,
   usageToMetrics,
   sumUsageLines,
   sumUsageByModel,

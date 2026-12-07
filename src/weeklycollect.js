@@ -30,6 +30,7 @@
 
 const path = require('path');
 const { execFile } = require('child_process');
+const { resolvePlatform } = require('./platform');
 const { ymd, parseDay, addDays, weekMonday, isWeek } = require('./lifedays');
 const { habitStatus } = require('./lifehabitcalc');
 const { autoDays } = require('./lifescoreinputs');
@@ -65,7 +66,7 @@ const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 const avg = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
 const usableRepo = (dir) => typeof dir === 'string' && path.isAbsolute(dir) && !/^[\\/]{2}/.test(dir);
-const repoName = (dir) => clean(path.basename(dir), MAX_NAME);
+const repoName = (dir) => clean(String(dir || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '', MAX_NAME);
 
 /** The local Mon-Sun week of an ISO week key: days + [sinceMs, untilMs). null for a bad key. */
 function weekBounds(week) {
@@ -75,9 +76,12 @@ function weekBounds(week) {
   return { week, monday, sunday: days[6], days, sinceMs: parseDay(monday).getTime(), untilMs: parseDay(addDays(monday, 7)).getTime() };
 }
 
+const MINIMAL_ENV_WIN = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'LANG'];
+const MINIMAL_ENV_POSIX = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'XDG_CONFIG_HOME'];
+
 /** Only what git needs to run: no tokens, no proxies, no GIT_* overrides from the parent. */
-function minimalEnv(src = process.env) {
-  const keep = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'LANG'];
+function minimalEnv(src = process.env, platform = process.platform) {
+  const keep = resolvePlatform(platform) === 'win32' ? MINIMAL_ENV_WIN : MINIMAL_ENV_POSIX;
   const env = {};
   for (const k of keep) if (typeof src[k] === 'string') env[k] = src[k];
   return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
@@ -86,7 +90,7 @@ function minimalEnv(src = process.env) {
 /** git in `dir` with an argv array; resolves {ok, stdout}, never rejects. */
 function runGitDefault(dir, args, timeoutMs) {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd: dir, env: minimalEnv(), timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) =>
+    execFile('git', args, { cwd: dir, env: minimalEnv(), timeout: timeoutMs, windowsHide: true, shell: false, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) =>
       resolve({ ok: !err, stdout: stdout || '' })
     );
   });

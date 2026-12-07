@@ -23,6 +23,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+const { appDataDir, resolvePlatform } = require('./platform');
 const { fits } = require('./cloudsnapshots');
 const { safeUrl } = require('./missionnewsrows');
 
@@ -74,37 +75,96 @@ function runProcDefault(file, args, { timeoutMs, input, env } = {}) {
       file,
       args,
       // A neutral cwd: `-m venv` / `-m pip` put the cwd on sys.path.
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env, cwd: os.tmpdir() },
+      { timeout: timeoutMs, windowsHide: true, shell: false, maxBuffer: 16 * 1024 * 1024, env, cwd: os.tmpdir() },
       (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(String(stdout)))
     );
     if (input !== undefined) child.stdin.end(input);
   });
 }
 
+/** Safely single-quotes one argument for a POSIX sh script. */
+const posixShellQuote = (arg) => `'${String(arg).replace(/'/g, "'\\''")}'`;
+
+/**
+ * Builds a self-cleaning `.command` launcher script for macOS Terminal.app.
+ * Pure so the exact escaping can be pinned in unit tests without opening Terminal.
+ */
+function darwinConsoleScript(file, args) {
+  const argv = [file, ...(Array.isArray(args) ? args : [])].map(posixShellQuote).join(' ');
+  return ['#!/bin/sh', 'rm -f -- "$0"', `exec ${argv}`, ''].join('\n');
+}
+
 /**
  * Starts a process in its own visible console window (Windows: detached ->
- * new console) and lets it outlive the call. Used only for the bridge's
- * `configure` prompt, where the user pastes a login the app must not see.
+ * new console; macOS: self-cleaning `.command` opened in Terminal.app via
+ * `/usr/bin/open` with an argv array) and lets it outlive the call. Used only
+ * for the bridge's `configure` prompt, where the user pastes a login the app
+ * must not see.
  */
-function spawnConsoleDefault(file, args, { env } = {}) {
-  const child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: false, env, cwd: os.tmpdir() });
+function spawnConsoleDefault(file, args, { env, platform = process.platform } = {}) {
+  if (resolvePlatform(platform) === 'darwin') {
+    const script = path.join(os.tmpdir(), `lunacore-news-configure-${crypto.randomBytes(6).toString('hex')}.command`);
+    try {
+      fs.writeFileSync(script, darwinConsoleScript(file, args), { encoding: 'utf8', mode: 0o700, flag: 'wx' });
+    } catch (err) {
+      console.error('[mission] news configure script:', err && err.message);
+      return;
+    }
+    const child = spawn('/usr/bin/open', ['-a', 'Terminal', script], { detached: true, stdio: 'ignore', shell: false, env, cwd: os.tmpdir() });
+    child.on('error', (err) => console.error('[mission] news configure console:', err && err.message));
+    child.unref();
+    return;
+  }
+  const child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: false, shell: false, env, cwd: os.tmpdir() });
   child.on('error', (err) => console.error('[mission] news configure console:', err && err.message));
   child.unref();
 }
 
 /** What Python, pip, yt-dlp and gh need from the environment - and no API keys. */
-const ENV_KEEP = [
-  'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
-  'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'LANG',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
-];
+const ENV_KEEP_COMMON = ['PATH', 'HOME', 'TEMP', 'TMP', 'LANG', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'];
+const ENV_KEEP_WIN = [...ENV_KEEP_COMMON, 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA'];
+const ENV_KEEP_POSIX = [...ENV_KEEP_COMMON, 'TMPDIR', 'LC_ALL', 'LC_CTYPE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'SSL_CERT_FILE'];
 
-function childEnv(source) {
-  const keep = new Set(ENV_KEEP);
+function childEnv(source, platform = process.platform) {
+  const keep = new Set(resolvePlatform(platform) === 'win32' ? ENV_KEEP_WIN : ENV_KEEP_POSIX);
   const env = Object.fromEntries(Object.entries(source).filter(([k]) => keep.has(k.toUpperCase())));
   // UTF-8 I/O; and no .pyc next to the vendored package (read-only once
   // installed, untracked noise in the repo).
   return { ...env, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' };
+}
+
+/** Python launchers tried in order per platform (no Windows `py -3` on macOS/POSIX). */
+function pythonCandidates(platform = process.platform) {
+  if (resolvePlatform(platform) === 'win32') {
+    return [
+      ['python', []],
+      ['py', ['-3']],
+      ['python3', []],
+    ];
+  }
+  return [
+    ['python3', []],
+    ['python', []],
+  ];
+}
+
+/** Default News venv directory: Electron userData when available, else OS appDataDir('LunaCore'). */
+function defaultVenvDir(opts = {}) {
+  const platform = resolvePlatform(opts);
+  if (process.versions && process.versions.electron) {
+    try {
+      const { app } = require('electron');
+      if (app && typeof app.getPath === 'function') {
+        return path.join(app.getPath('userData'), 'agent-reach-venv');
+      }
+    } catch {
+      // Fall through to appDataDir below.
+    }
+  }
+  const base = appDataDir({ ...opts, platform, appName: 'LunaCore' });
+  return platform === 'win32'
+    ? path.win32.join(base, 'agent-reach-venv')
+    : path.posix.join(base, 'agent-reach-venv');
 }
 
 /** pip on top of childEnv: never prompts, never phones home for its own version. */
@@ -310,12 +370,14 @@ function saveLinks(file, urls) {
  */
 function createNews({
   runProc = runProcDefault,
-  venvDir = () => path.join(require('electron').app.getPath('userData'), 'agent-reach-venv'),
-  env = () => childEnv(process.env),
+  venvDir,
+  env,
   platform = process.platform,
   spawnConsole = spawnConsoleDefault,
   linksFile = null,
 } = {}) {
+  const resolveVenvDir = typeof venvDir === 'function' ? venvDir : () => defaultVenvDir({ platform });
+  const resolveEnv = typeof env === 'function' ? env : () => childEnv(process.env, platform);
   // Entry key -> url from recent scans (enough for the saved reports); nothing else is openable.
   // Persisted to linksFile so reports saved by the renderer still open after a restart.
   // linksFile may be a function so Electron's userData is only asked for on first use.
@@ -325,11 +387,11 @@ function createNews({
   let lastConsoleAt = 0;
 
   const venvPython = () =>
-    platform === 'win32' ? path.join(venvDir(), 'Scripts', 'python.exe') : path.join(venvDir(), 'bin', 'python');
+    platform === 'win32' ? path.join(resolveVenvDir(), 'Scripts', 'python.exe') : path.join(resolveVenvDir(), 'bin', 'python');
 
   // -B, not PYTHONDONTWRITEBYTECODE: -I makes Python ignore every PYTHON* variable.
   const bridge = (command, opts) =>
-    runProc(venvPython(), ['-I', '-B', '-X', 'utf8', BRIDGE, command], { env: env(), ...opts });
+    runProc(venvPython(), ['-I', '-B', '-X', 'utf8', BRIDGE, command], { env: resolveEnv(), ...opts });
 
   async function status() {
     if (!fs.existsSync(venvPython())) return { ready: false, installed: false };
@@ -357,12 +419,9 @@ function createNews({
   }
 
   async function findPython() {
-    for (const [file, pre] of [
-      ['python', []],
-      ['py', ['-3']],
-    ]) {
+    for (const [file, pre] of pythonCandidates(platform)) {
       try {
-        const version = await runProc(file, [...pre, '--version'], { timeoutMs: 15000, env: env() });
+        const version = await runProc(file, [...pre, '--version'], { timeoutMs: 15000, env: resolveEnv() });
         if (pythonOk(version)) return [file, pre];
       } catch {
         // Not on PATH (or the Microsoft Store stub) - try the next launcher.
@@ -374,8 +433,8 @@ function createNews({
   async function setup() {
     const [file, pre] = await findPython();
     try {
-      await runProc(file, [...pre, '-m', 'venv', venvDir()], { timeoutMs: VENV_TIMEOUT_MS, env: env() });
-      await runProc(venvPython(), [...PIP_INSTALL, REQUIREMENTS], { timeoutMs: PIP_TIMEOUT_MS, env: pipEnv(env()) });
+      await runProc(file, [...pre, '-m', 'venv', resolveVenvDir()], { timeoutMs: VENV_TIMEOUT_MS, env: resolveEnv() });
+      await runProc(venvPython(), [...PIP_INSTALL, REQUIREMENTS], { timeoutMs: PIP_TIMEOUT_MS, env: pipEnv(resolveEnv()) });
     } catch (err) {
       throw new NewsError('news-setup-failed', String(err.stderr || err.message).slice(0, 500));
     }
@@ -386,7 +445,7 @@ function createNews({
   async function setupSocial() {
     if (!fs.existsSync(venvPython())) throw new NewsError('news-not-setup');
     try {
-      await runProc(venvPython(), [...PIP_INSTALL, REQUIREMENTS_SOCIAL], { timeoutMs: PIP_TIMEOUT_MS, env: pipEnv(env()) });
+      await runProc(venvPython(), [...PIP_INSTALL, REQUIREMENTS_SOCIAL], { timeoutMs: PIP_TIMEOUT_MS, env: pipEnv(resolveEnv()) });
     } catch (err) {
       throw new NewsError('news-setup-failed', String(err.stderr || err.message).slice(0, 500));
     }
@@ -403,7 +462,7 @@ function createNews({
     if (!fs.existsSync(venvPython())) throw new NewsError('news-not-setup');
     if (Date.now() - lastConsoleAt < CONFIGURE_COOLDOWN_MS) throw new NewsError('rate-limited');
     lastConsoleAt = Date.now();
-    spawnConsole(venvPython(), ['-I', '-B', '-X', 'utf8', BRIDGE, 'configure', which], { env: env() });
+    spawnConsole(venvPython(), ['-I', '-B', '-X', 'utf8', BRIDGE, 'configure', which], { env: resolveEnv(), platform });
   }
 
   /** Runs the bridge for the selection; returns sections (URLs stay in main). */
@@ -452,6 +511,9 @@ module.exports = {
   newsSnapshot,
   safeUrl,
   pythonOk,
+  pythonCandidates,
+  defaultVenvDir,
+  darwinConsoleScript,
   childEnv,
   BRIDGE,
 };

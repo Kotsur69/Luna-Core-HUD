@@ -19,8 +19,12 @@
 
 'use strict';
 
+const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const { execFile } = require('child_process');
+const { resolvePlatform } = require('./platform');
+const { resolveHomeDir } = require('./observerPaths');
 const parse = require('./providerusageparse');
 
 const AGY_BIN = 'agy';
@@ -43,26 +47,65 @@ const LABEL_WINDOWS = [
 const MAX_LABEL = 60;
 
 /**
+ * Known install locations for `agy` on macOS/POSIX when a GUI app launches
+ * with a minimal PATH that omits `~/.local/bin` or Homebrew.
+ * @param {{platform?:string, homeDir?:string, env?:Record<string, string|undefined>}} [opts]
+ * @returns {string[]}
+ */
+function resolveAgyBinCandidates({ platform = process.platform, homeDir, env = process.env } = {}) {
+  if (resolvePlatform(platform) === 'win32') return [];
+  const home = resolveHomeDir({ homeDir, env, platform });
+  const candidates = [];
+  if (home) candidates.push(path.posix.join(home, '.local', 'bin', AGY_BIN));
+  candidates.push(`/opt/homebrew/bin/${AGY_BIN}`, `/usr/local/bin/${AGY_BIN}`);
+  return candidates;
+}
+
+/**
  * Runs `agy -p /usage`. Never rejects.
- * @param {{execImpl?: Function, timeoutMs?: number, env?: object}} [opts]
+ * @param {{execImpl?: Function, timeoutMs?: number, env?: object, platform?: string,
+ *   homeDir?: string, existsSync?: (p: string) => boolean}} [opts]
  * @returns {Promise<{ok: true, text: string} | {ok: false, reason: string}>}
  */
-function runAgyUsage({ execImpl = execFile, timeoutMs = AGY_USAGE_TIMEOUT_MS, env = process.env } = {}) {
-  return new Promise((resolve) => {
-    // cwd: the home folder, never a project - Windows looks for a bare `agy` in the cwd first.
-    const opts = { cwd: os.homedir(), env, timeout: timeoutMs, maxBuffer: AGY_USAGE_MAX_BYTES, windowsHide: true };
-    try {
-      execImpl(AGY_BIN, [...AGY_USAGE_ARGS], opts, (error, stdout) => {
-        if (!error) return resolve({ ok: true, text: String(stdout || '') });
-        if (error.code === 'ENOENT') return resolve({ ok: false, reason: 'agy not found' });
-        // Checked before `killed`: an overflow kills the child too.
-        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ ok: false, reason: 'agy /usage printed too much' });
-        if (error.killed) return resolve({ ok: false, reason: `agy /usage timed out after ${timeoutMs} ms` });
-        return resolve({ ok: false, reason: `agy /usage failed (${error.code || 'exit'})` });
-      });
-    } catch (err) {
-      resolve({ ok: false, reason: `agy /usage could not start: ${(err && err.message) || err}` });
+function runAgyUsage({
+  execImpl = execFile,
+  timeoutMs = AGY_USAGE_TIMEOUT_MS,
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+  existsSync = fs.existsSync,
+} = {}) {
+  const execOnce = (bin) =>
+    new Promise((resolve) => {
+      // cwd: the home folder, never a project - Windows looks for a bare `agy` in the cwd first.
+      const opts = { cwd: homeDir, env, timeout: timeoutMs, maxBuffer: AGY_USAGE_MAX_BYTES, windowsHide: true };
+      try {
+        execImpl(bin, [...AGY_USAGE_ARGS], opts, (error, stdout) => {
+          if (!error) return resolve({ ok: true, text: String(stdout || '') });
+          if (error.code === 'ENOENT') return resolve({ ok: false, enoent: true, reason: 'agy not found' });
+          // Checked before `killed`: an overflow kills the child too.
+          if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ ok: false, reason: 'agy /usage printed too much' });
+          if (error.killed) return resolve({ ok: false, reason: `agy /usage timed out after ${timeoutMs} ms` });
+          return resolve({ ok: false, reason: `agy /usage failed (${error.code || 'exit'})` });
+        });
+      } catch (err) {
+        resolve({ ok: false, reason: `agy /usage could not start: ${(err && err.message) || err}` });
+      }
+    });
+
+  return execOnce(AGY_BIN).then((first) => {
+    if (first.ok || !first.enoent || resolvePlatform(platform) === 'win32') {
+      return first.ok ? first : { ok: false, reason: first.reason };
     }
+    const fallback = resolveAgyBinCandidates({ platform, homeDir, env }).find((p) => {
+      try {
+        return existsSync(p);
+      } catch {
+        return false;
+      }
+    });
+    if (!fallback) return { ok: false, reason: first.reason };
+    return execOnce(fallback).then((second) => (second.ok ? second : { ok: false, reason: second.reason }));
   });
 }
 
@@ -153,4 +196,12 @@ function createAgyUsageReader({ run = runAgyUsage, now = Date.now, log = (line) 
   return { read };
 }
 
-module.exports = { AGY_USAGE_ARGS, FAILED_RETRY_MS, UNREADABLE_RETRY_MS, runAgyUsage, parseAgyUsageTable, createAgyUsageReader };
+module.exports = {
+  AGY_USAGE_ARGS,
+  FAILED_RETRY_MS,
+  UNREADABLE_RETRY_MS,
+  resolveAgyBinCandidates,
+  runAgyUsage,
+  parseAgyUsageTable,
+  createAgyUsageReader,
+};

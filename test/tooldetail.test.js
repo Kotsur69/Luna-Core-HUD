@@ -205,3 +205,11 @@ test('the Skill tool detail is the skill name, scrubbed like any label', () => {
   assert.equal(claudeToolDetail('Skill', {}), '');
   assert.equal(claudeToolDetail('Skill', null), '');
 });
+
+test('commandSummary handles macOS / POSIX binaries and shell scripts', () => {
+  assert.equal(commandSummary('/opt/homebrew/bin/node server.js --watch'), 'node server.js --watch');
+  assert.equal(commandSummary('"/Users/mati/.local/bin/agy" models'), 'agy models');
+  assert.equal(commandSummary('/bin/zsh scripts/check.zsh'), 'zsh scripts/check.zsh');
+  assert.equal(commandSummary('bash scripts/deploy.bash'), 'bash scripts/deploy.bash');
+  assert.equal(commandSummary('cd /Users/mati/repo && /usr/bin/git status --short'), 'git status --short');
+});

@@ -357,3 +357,20 @@ test('agy: only the start of a huge failed result is scanned for its error line'
 
   assert.match(out.text, /tool read_file: C:\/big\.txt -> failed: boom x+ \.\.\.$/m);
 });
+
+test('darwin/POSIX paths: Claude and agy digests keep macOS paths and handle LF/CRLF result headers', () => {
+  const claude = digestTranscript([
+    user('inspect the macOS path'),
+    assistant([use('t1', 'Read', { file_path: '/Users/mati/Documents/Repos/Luna-Core-HUD/src/platform.js' })]),
+    user([result('t1', 'ENOENT: missing', true)]),
+  ].join('\n'));
+  assert.match(claude.text, /^ {2}tool Read: \/Users\/mati\/Documents\/Repos\/Luna-Core-HUD\/src\/platform\.js -> failed: ENOENT: missing$/m);
+
+  const agy = digestAgyTranscript([
+    step('USER_INPUT', { content: 'check macOS file' }),
+    planner('', [['read_file', { Path: '/Users/mati/.gemini/antigravity-cli/settings.json' }]]),
+    failed('', 'Created At: 2026-12-07T10:00:00Z\r\nCompleted At: 2026-12-07T10:00:01Z\r\npermission denied'),
+  ].join('\n'));
+  assert.match(agy.text, /^ {2}tool read_file: \/Users\/mati\/\.gemini\/antigravity-cli\/settings\.json -> failed: permission denied$/m);
+  assert.doesNotMatch(agy.text, /Created At/);
+});

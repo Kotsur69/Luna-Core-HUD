@@ -69,7 +69,7 @@ const FLAG_RE = /^(?:--[a-z][a-z-]{0,30}|-[A-Za-z])$/;
 /** A subcommand-like bare word: lowercase letters and dashes only (test, run, pr). */
 const SUBCOMMAND_RE = /^[a-z][a-z-]{0,23}$/;
 /** A script, or a relative path to one: server.js, test/x.test.js. */
-const SCRIPT_RE = /^(?!.*\.\.)[\w-][\w./-]{0,47}\.(?:c?js|mjs|ts|tsx|py|sh|ps1|rb|go)$/i;
+const SCRIPT_RE = /^(?!.*\.\.)[\w-][\w./-]{0,47}\.(?:c?js|mjs|ts|tsx|py|sh|zsh|bash|ps1|rb|go)$/i;
 /** A shell binary as shown: letters, digits and a few separators. */
 const SAFE_BINARY_RE = /^[A-Za-z0-9][\w.+-]{0,40}$/;
 /** Segments that only set up the shell; the summary skips past them when it can. */

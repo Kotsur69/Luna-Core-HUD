@@ -14,13 +14,13 @@
 // src/agywatcher.js finds and tails the file; src/agycalls.js says what one
 // tool call is; everything here is pure.
 //
-// Where agy keeps it (agy.exe 1.5.9 - 1.5.12):
+// Where agy keeps it (verified on Windows agy 1.5.9-1.5.12 and macOS agy 1.5.25):
 //   <appData>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl
 //   <appData>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl
 //   <appData>/conversation_summaries.db   SQLite, one row per conversation
 //                                          (conversation_id, workspace_uris,
 //                                          parent_conversation_id, ...)
-// with <appData> = ~/.gemini/antigravity-cli. transcript.jsonl truncates large
+// with <appData> = ~/.gemini/antigravity-cli on both macOS and Windows. transcript.jsonl truncates large
 // fields (and lists them in `truncated_fields`); transcript_full.jsonl does not.
 //
 // One JSON object per line, one line per step:
@@ -49,6 +49,8 @@
 'use strict';
 
 const path = require('path');
+const { resolvePlatform } = require('./platform');
+const { resolveHomeDir } = require('./observerPaths');
 const { AGY_MODEL } = require('./claudeModels');
 const { isClaudeCommand, isAgyCommand } = require('./launch');
 const { estimateTokens } = require('./filestat');
@@ -88,6 +90,27 @@ const MAX_MCP_CONTENT_CHARS = 16 * 1024;
 
 /** The names a conversation's log is written under, full first (src/agywatcher.js reads them in this order). */
 const AGY_TRANSCRIPT_FILES = Object.freeze(['transcript_full.jsonl', 'transcript.jsonl']);
+
+/**
+ * Resolves agy CLI's app data folder (`~/.gemini/antigravity-cli` on both
+ * macOS and Windows; the IDE and Antigravity 2.0 use sibling folders).
+ * @param {{homeDir?:string, env?:Record<string, string|undefined>, platform?:string}} [opts]
+ * @returns {string}
+ */
+function agyAppDataDir(opts = {}) {
+  const home = resolveHomeDir(opts);
+  const hasExplicitPlatform = Boolean(
+    (typeof opts === 'string' && opts)
+    || (opts && typeof opts === 'object' && typeof opts.platform === 'string' && opts.platform),
+  );
+  if (!hasExplicitPlatform) return path.join(home, '.gemini', 'antigravity-cli');
+  return resolvePlatform(opts) === 'win32'
+    ? path.win32.join(home, '.gemini', 'antigravity-cli')
+    : path.posix.join(home, '.gemini', 'antigravity-cli');
+}
+
+/** Default agy CLI app data directory for the current host. */
+const AGY_APP_DATA_DIR = agyAppDataDir();
 
 /** "The user changed setting `Model Selection` from None to Gemini 4 Argon (Medium)." */
 const MODEL_SETTING_RE = /setting `Model Selection` from [^\n]*? to ([^\n]+?)\.(?:\s|$)/;
@@ -789,6 +812,8 @@ function agyTranscriptConversation(file, appDataDir) {
 }
 
 module.exports = {
+  AGY_APP_DATA_DIR,
+  agyAppDataDir,
   AGY_TRANSCRIPT_FILES,
   agyTranscriptConversation,
   AGY_CONTEXT_LIMIT,

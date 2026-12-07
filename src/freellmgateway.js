@@ -20,9 +20,10 @@
 
 const fs = require('fs');
 const http = require('http');
-const os = require('os');
 const path = require('path');
 const paths = require('./paths');
+const { appDataDir, resolvePlatform } = require('./platform');
+const { resolveHomeDir } = require('./observerPaths');
 
 const DEFAULT_GATEWAY_PORT = 31415;
 const GATEWAY_HOST = '127.0.0.1';
@@ -133,19 +134,39 @@ function gatewayState(outcome) {
 /**
  * Best-effort check for a desktop install. A Docker install cannot be seen
  * from here, so a stopped Docker gateway reads as 'not-installed'.
- * @param {{env?:Object, platform?:string, exists?:(p:string)=>boolean}} [deps]
+ * @param {{env?:Object, platform?:string, homeDir?:string, exists?:(p:string)=>boolean}} [deps]
  * @returns {boolean}
  */
-function isGatewayInstalled({ env = process.env, platform = process.platform, exists = fs.existsSync } = {}) {
+function isGatewayInstalled({ env = process.env, platform = process.platform, homeDir, exists = fs.existsSync } = {}) {
+  const target = resolvePlatform(platform);
   const candidates = [];
-  if (platform === 'win32') {
-    for (const base of [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), env.ProgramFiles, env.LOCALAPPDATA]) {
-      if (base) candidates.push(path.join(base, 'FreeLLMAPI'), path.join(base, 'freellmapi'));
+  if (target === 'win32') {
+    let localAppData = '';
+    try {
+      localAppData = appDataDir({ platform: 'win32', env, homeDir, local: true });
+    } catch {
+      localAppData = '';
     }
-  } else if (platform === 'darwin') {
-    candidates.push('/Applications/FreeLLMAPI.app', path.join(os.homedir(), 'Applications', 'FreeLLMAPI.app'));
+    const programFiles = env && typeof env.ProgramFiles === 'string' ? env.ProgramFiles.trim() : '';
+    for (const base of [localAppData && path.win32.join(localAppData, 'Programs'), programFiles, localAppData]) {
+      if (base) candidates.push(path.win32.join(base, 'FreeLLMAPI'), path.win32.join(base, 'freellmapi'));
+    }
+  } else if (target === 'darwin') {
+    const home = resolveHomeDir({ homeDir, env, platform: 'darwin' });
+    candidates.push(
+      '/Applications/FreeLLMAPI.app',
+      path.posix.join(home, 'Applications', 'FreeLLMAPI.app'),
+      '/opt/homebrew/bin/freellmapi',
+      '/usr/local/bin/freellmapi',
+    );
+    try {
+      candidates.push(appDataDir({ platform: 'darwin', env, homeDir: home, appName: 'FreeLLMAPI' }));
+    } catch {
+      // Unresolvable home dir: keep the fixed macOS app bundle candidates above.
+    }
   } else {
-    candidates.push('/opt/FreeLLMAPI', '/usr/bin/freellmapi', path.join(os.homedir(), '.local', 'bin', 'freellmapi'));
+    const home = resolveHomeDir({ homeDir, env, platform: target });
+    candidates.push('/opt/FreeLLMAPI', '/usr/bin/freellmapi', path.posix.join(home, '.local', 'bin', 'freellmapi'));
   }
   return candidates.some((p) => {
     try {

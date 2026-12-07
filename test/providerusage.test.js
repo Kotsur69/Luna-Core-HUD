@@ -750,3 +750,53 @@ test('fetchOtherProvidersUsage reads the agy login once and lists every agy prof
   assert.deepEqual(out[0].profileIds, ['agy', 'agy-2']);
   assert.equal(calls.length, 2, 'one read (summary + per-model quota) for every agy profile');
 });
+
+test('agyOAuthTokenPath & readAgyKeyring darwin fallback read ~/.gemini/antigravity-cli/antigravity-oauth-token', async (t) => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  assert.equal(
+    agyTests.agyOAuthTokenPath({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.gemini/antigravity-cli/antigravity-oauth-token',
+  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-agy-oauth-'));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const tokenFile = path.join(root, agyTests.AGY_OAUTH_TOKEN_FILE);
+  fs.writeFileSync(tokenFile, agyCred(), 'utf8');
+
+  const hit = await agyTests.readAgyKeyring({
+    platform: 'darwin',
+    appDataDir: root,
+    run: async (cmd, args) => {
+      assert.equal(cmd, '/usr/bin/security');
+      assert.ok(args.includes('find-generic-password'));
+      return { ok: false, reason: 'security exit 44' };
+    },
+  });
+  assert.equal(hit.ok, true);
+  assert.equal(JSON.parse(hit.text).id_token_email, 'mati@example.com');
+});
+
+test('runAgyUsage resolves ~/.local/bin/agy on darwin when bare agy is not on PATH', async () => {
+  const darwinCandidates = agyCli.resolveAgyBinCandidates({ platform: 'darwin', homeDir: '/Users/mati' });
+  assert.deepEqual(darwinCandidates, [
+    '/Users/mati/.local/bin/agy',
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+  ]);
+  assert.deepEqual(agyCli.resolveAgyBinCandidates({ platform: 'win32', homeDir: 'C:\\Users\\mati' }), []);
+
+  const tried = [];
+  const res = await agyCli.runAgyUsage({
+    platform: 'darwin',
+    homeDir: '/Users/mati',
+    existsSync: (p) => p === '/Users/mati/.local/bin/agy',
+    execImpl: (cmd, args, _opts, cb) => {
+      tried.push([cmd, args]);
+      if (cmd === 'agy') return cb(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      return cb(null, AGY_USAGE_TEXT);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(tried.map(([cmd]) => cmd), ['agy', '/Users/mati/.local/bin/agy']);
+});

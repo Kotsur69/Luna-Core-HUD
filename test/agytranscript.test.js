@@ -1701,3 +1701,40 @@ test('usage: a resumed conversation sends no byModel until its history is read',
   assert.deepEqual(withUsage[0].byModel, { 'gemini-4-argon-medium': { input: 400, output: 40, cacheRead: 0, cacheWrite: 0 } });
   watcher.stop();
 });
+
+test('agyAppDataDir resolves ~/.gemini/antigravity-cli on both darwin and win32', () => {
+  const { agyAppDataDir, agyTranscriptConversation } = require('../src/agytranscript');
+  assert.equal(
+    agyAppDataDir({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.gemini/antigravity-cli',
+  );
+  assert.equal(
+    agyAppDataDir({ platform: 'win32', env: { USERPROFILE: 'C:\\Users\\mati' } }),
+    'C:\\Users\\mati\\.gemini\\antigravity-cli',
+  );
+  if (process.platform !== 'win32') {
+    const appData = '/Users/mati/.gemini/antigravity-cli';
+    const file = `${appData}/brain/${ID_A}/.system_generated/logs/transcript_full.jsonl`;
+    assert.equal(agyTranscriptConversation(file, appData), ID_A);
+    assert.equal(agyTranscriptConversation(`${appData}/brain/${ID_A}/../other/transcript.jsonl`, appData), null);
+  }
+});
+
+test('watcher: matches macOS /var vs /private/var symlinked workspace paths', (t) => {
+  const realDir = fs.realpathSync(makeTabDir());
+  const linkParent = makeTabDir();
+  const aliasDir = path.join(linkParent, 'alias-repo');
+  try {
+    fs.symlinkSync(realDir, aliasDir, 'dir');
+  } catch (err) {
+    t.skip(`cannot create symlink (${err.code})`);
+    return;
+  }
+  const root = makeAppData(null);
+  writeSummaryRows(root, [{ id: ID_A, folder: realDir }]);
+  const { watcher } = makeWatcher(root, aliasDir);
+  writeTranscript(root, ID_A, `${line({ type: 'USER_INPUT', content: 'hi' })}\n`);
+  watcher.safeTick();
+  assert.equal(watcher.pinned && watcher.pinned.id, ID_A);
+  watcher.stop();
+});

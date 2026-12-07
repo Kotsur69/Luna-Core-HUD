@@ -598,3 +598,54 @@ test('news-scan: a cloud getter that throws never fails the scan', async () => {
   const res = await h.invoke('mission:news-scan', { sourceIds: ['s-gh'] });
   assert.deepEqual([res.ok, res.briefing], [true, ['b']]);
 });
+
+test('darwin: pythonCandidates prefers python3 (no py -3), childEnv drops Windows vars, and venv uses bin/python', async (t) => {
+  assert.deepEqual(newsMod.pythonCandidates('darwin'), [['python3', []], ['python', []]]);
+  assert.deepEqual(newsMod.pythonCandidates('win32'), [['python', []], ['py', ['-3']], ['python3', []]]);
+
+  const macEnv = newsMod.childEnv(
+    { PATH: '/opt/homebrew/bin', HOME: '/Users/mati', TMPDIR: '/var/tmp', XDG_CONFIG_HOME: '/Users/mati/.config', APPDATA: 'C:\\AppData', LOCALAPPDATA: 'C:\\Local', COMSPEC: 'cmd.exe', USERPROFILE: 'C:\\Users\\m' },
+    'darwin',
+  );
+  assert.equal(macEnv.TMPDIR, '/var/tmp');
+  assert.equal(macEnv.XDG_CONFIG_HOME, '/Users/mati/.config');
+  assert.equal(macEnv.APPDATA, undefined);
+  assert.equal(macEnv.LOCALAPPDATA, undefined);
+  assert.equal(macEnv.COMSPEC, undefined);
+  assert.equal(macEnv.USERPROFILE, undefined);
+
+  assert.equal(
+    newsMod.defaultVenvDir({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/Library/Application Support/LunaCore/agent-reach-venv',
+  );
+
+  // darwinConsoleScript safely single-quotes paths with spaces and quotes.
+  const script = newsMod.darwinConsoleScript('/Users/mati/Library/Application Support/LunaCore/bin/python', [
+    '-I', "arg'with'quote", 'configure', 'reddit',
+  ]);
+  assert.match(script, /^#!\/bin\/sh\nrm -f -- "\$0"\nexec /);
+  assert.ok(script.includes("'/Users/mati/Library/Application Support/LunaCore/bin/python'"));
+  assert.ok(script.includes("'arg'\\''with'\\''quote'"));
+
+  // Full darwin setup + fetch path uses bin/python and never invokes `py`.
+  const venv = fs.mkdtempSync(path.join(os.tmpdir(), 'venv-mac-'));
+  t.after(() => fs.promises.rm(venv, { recursive: true, force: true, maxRetries: 5 }));
+  fs.mkdirSync(path.join(venv, 'bin'));
+  fs.writeFileSync(path.join(venv, 'bin', 'python'), '');
+
+  const seen = [];
+  const news = newsMod.createNews({
+    platform: 'darwin',
+    venvDir: () => venv,
+    runProc: async (file, args) => {
+      seen.push([file, args]);
+      if (args.includes('--version')) return 'Python 3.12.4';
+      return JSON.stringify({ modules: { yt_dlp: true, feedparser: true }, social: {} });
+    },
+  });
+  const st = await news.setup();
+  assert.equal(st.ready, true);
+  assert.equal(seen[0][0], 'python3');
+  assert.ok(seen.every(([file]) => file !== 'py'));
+  assert.equal(seen[2][0], path.join(venv, 'bin', 'python'));
+});

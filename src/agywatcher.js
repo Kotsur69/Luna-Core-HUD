@@ -61,17 +61,15 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { pathKey } = require('./gitattribution');
 const {
+  AGY_APP_DATA_DIR, agyAppDataDir,
   UUID_RE, AgyTranscriptState, agyContextMetrics, workspacesFromRows, workspaceMatch, AGY_TRANSCRIPT_FILES,
 } = require('./agytranscript');
 const { AgyTail } = require('./agytail');
 const { sumAgyByModel, maxAgyByModel } = require('./agytokens');
 
-/** agy CLI's app data folder (the IDE and Antigravity 2.0 use sibling folders). */
-const AGY_APP_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 const SUMMARIES_DB = 'conversation_summaries.db';
 /** Full first: transcript.jsonl truncates large fields, which would undercount. */
 const TRANSCRIPT_FILES = AGY_TRANSCRIPT_FILES;
@@ -426,7 +424,25 @@ class AgyTranscriptWatcher {
       this.warnOnce('workspaces-skipped', `${SUMMARIES_DB}: ignored ${ws.skipped} row(s) that did not validate`);
     }
     const own = pool.filter((t) => !ws.parents.has(t.id));
-    const matchOf = (t) => workspaceMatch(ws.byId.get(t.id), this.cwd);
+    // On macOS, /var and /tmp symlink into /private; compare against both the
+    // raw cwd and its canonical realpath when they differ.
+    const cwds = [this.cwd];
+    try {
+      const realCwd = fs.realpathSync(this.cwd);
+      if (realCwd && realCwd !== this.cwd) cwds.push(realCwd);
+    } catch {
+      // cwd may not exist on disk in synthetic tests; raw cwd still applies.
+    }
+    const matchOf = (t) => {
+      const folders = ws.byId.get(t.id);
+      let contains = false;
+      for (const candidate of cwds) {
+        const m = workspaceMatch(folders, candidate);
+        if (m === 'exact') return 'exact';
+        if (m === 'contains') contains = true;
+      }
+      return contains ? 'contains' : null;
+    };
     const exact = own.filter((t) => matchOf(t) === 'exact');
     if (exact.length > 0) return exact;
     const containing = own.filter((t) => matchOf(t) === 'contains');
@@ -675,6 +691,7 @@ class AgyTranscriptWatcher {
 
 module.exports = {
   AGY_APP_DATA_DIR,
+  agyAppDataDir,
   TRANSCRIPT_FILES,
   MAX_CHILD_CONVERSATIONS,
   AgyTranscriptWatcher,

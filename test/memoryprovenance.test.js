@@ -189,3 +189,38 @@ test('bestWindow picks the window with the most distinct keywords, else the end'
   assert.equal(none.end, 60);
   assert.equal(none.score, 0);
 });
+
+test('originSnippet finds transcripts under POSIX project folders and agy brain folders on macOS', async (t) => {
+  const claudeRoot = await tmpRoot(t);
+  const agyRoot = await tmpRoot(t);
+  const posixProj = path.join(claudeRoot, '-Users-mati-Documents-Repos-Luna-Core-HUD');
+  await fs.promises.mkdir(posixProj, { recursive: true });
+  await fs.promises.writeFile(
+    path.join(posixProj, 'deadbeef-1111.jsonl'),
+    `${assistantLine('macOS launchd socket realpath junction worktree')}\n`,
+  );
+
+  const claudeRes = await originSnippet({
+    record: record('captured from session deadbeef on MacBook'),
+    transcriptsDir: claudeRoot,
+  });
+  assert.equal(claudeRes.ok, true);
+  assert.equal(claudeRes.format, 'claude');
+  assert.equal(claudeRes.file, 'deadbeef-1111.jsonl');
+
+  const convId = 'cafebabe-2222-4222-8222-cafebabe2222';
+  const agyLogs = path.join(agyRoot, convId, '.system_generated', 'logs');
+  await fs.promises.mkdir(agyLogs, { recursive: true });
+  await fs.promises.writeFile(
+    path.join(agyLogs, 'transcript_full.jsonl'),
+    `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Verified macOS junction worktree node_modules' })}\n`,
+  );
+
+  const agyRes = await originSnippet({
+    record: record('captured from session cafebabe on MacBook'),
+    agyDir: agyRoot,
+  });
+  assert.equal(agyRes.ok, true);
+  assert.equal(agyRes.format, 'agy');
+  assert.equal(agyRes.file, 'transcript_full.jsonl');
+});

@@ -12,11 +12,11 @@
 //
 // The quota is the one agy shows itself: Code Assist
 // v1internal:retrieveUserQuotaSummary on daily-cloudcode-pa.googleapis.com
-// (the host agy.exe 1.5.9 calls). The server only answers it for the
-// Antigravity client, recognized by its User-Agent, so the request sends
-// agy's form of it. Verified live on Windows on 2026-11-17; the macOS
-// (`security`) and Linux (`secret-tool`) keyring reads follow the same
-// service/account but are untested.
+// (the host agy 1.5.x calls). The server only answers it for the Antigravity
+// client, recognized by its User-Agent, so the request sends agy's form of
+// it. Verified live on Windows (2026-11-17) and macOS (2026-12-07, agy 1.5.25:
+// both `/usr/bin/security` keychain and `~/.gemini/antigravity-cli/antigravity-oauth-token`
+// carry the same JSON token); Linux (`secret-tool`) follows the same shape.
 //
 // FIRST SOURCE since 2026-11-18: agy's own `/usage` (src/agyusagecli.js),
 // the only one with all three groups (Gemini, Claude and GPT, Gemini 4
@@ -30,8 +30,11 @@
 
 'use strict';
 
+const fs = require('fs');
 const { execFile } = require('child_process');
 const path = require('path');
+const { resolvePlatform, windowsPowerShellPath } = require('./platform');
+const { agyAppDataDir } = require('./agytranscript');
 const parse = require('./providerusageparse');
 const { parseAgyUsageTable, createAgyUsageReader } = require('./agyusagecli');
 const { agyPerModelUsageRows, isWeeklyOnlyUsageRow } = require('./agyFamilies.mjs');
@@ -85,6 +88,8 @@ const EXPIRY_SKEW_MS = 60 * 1000;
 const MAC_SECURITY_BIN = '/usr/bin/security';
 /** go-keyring's marker for a base64-stored macOS secret. */
 const GO_KEYRING_BASE64 = 'go-keyring-base64:';
+/** OAuth token file agy 1.5.x also writes under ~/.gemini/antigravity-cli on macOS/POSIX. */
+const AGY_OAUTH_TOKEN_FILE = 'antigravity-oauth-token';
 
 // Reads one generic credential through advapi32 CredRead and prints its blob
 // as base64 (so stdout is plain ASCII whatever the encoding). Run with
@@ -119,7 +124,7 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 /** execFile as a promise that never rejects: {ok, stdout} or {ok: false, reason}. */
 function runFile(cmd, args) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: KEYRING_TIMEOUT_MS, windowsHide: true, maxBuffer: MAX_SECRET_BYTES * 2 }, (err, stdout) => {
+    execFile(cmd, args, { timeout: KEYRING_TIMEOUT_MS, windowsHide: true, shell: false, maxBuffer: MAX_SECRET_BYTES * 2 }, (err, stdout) => {
       if (err) {
         // The reason names the command and the failure only - never output,
         // which could hold the secret.
@@ -136,13 +141,38 @@ function runFile(cmd, args) {
 }
 
 /**
- * Windows PowerShell by absolute path (a bare name is looked up in the
- * working directory first). Without SystemRoot - never on a real Windows
- * session - the bare name is the only option left.
+ * Path to agy CLI's OAuth token file (`~/.gemini/antigravity-cli/antigravity-oauth-token`).
+ * @param {{appDataDir?:string, homeDir?:string, env?:Record<string, string|undefined>, platform?:string}} [opts]
+ * @returns {string}
  */
-function windowsPowerShell(env) {
-  const root = env && typeof env.SystemRoot === 'string' && env.SystemRoot ? env.SystemRoot : '';
-  return root ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+function agyOAuthTokenPath(opts = {}) {
+  const base = typeof opts.appDataDir === 'string' && opts.appDataDir
+    ? opts.appDataDir
+    : agyAppDataDir(opts);
+  const hasExplicitPlatform = Boolean(opts && typeof opts.platform === 'string' && opts.platform);
+  if (!hasExplicitPlatform) return path.join(base, AGY_OAUTH_TOKEN_FILE);
+  return resolvePlatform(opts) === 'win32'
+    ? path.win32.join(base, AGY_OAUTH_TOKEN_FILE)
+    : path.posix.join(base, AGY_OAUTH_TOKEN_FILE);
+}
+
+/**
+ * Reads agy's local OAuth token file (non-symlink, bounded size). Never throws.
+ * @param {string} file
+ * @param {typeof fs} [fsImpl]
+ * @returns {{ok: true, text: string} | {ok: false, reason: string}}
+ */
+function readAgyOAuthFile(file, fsImpl = fs) {
+  try {
+    const st = fsImpl.lstatSync(file);
+    if (!st.isFile() || st.isSymbolicLink() || st.size === 0 || st.size > MAX_SECRET_BYTES) {
+      return { ok: false, reason: 'Unreadable agy login entry' };
+    }
+    const text = decodeSecret(fsImpl.readFileSync(file));
+    return text ? { ok: true, text } : { ok: false, reason: 'Unreadable agy login entry' };
+  } catch {
+    return { ok: false, reason: 'No agy OAuth token file found' };
+  }
 }
 
 /** Keyring bytes -> text: UTF-8, or UTF-16LE when the blob has NUL bytes. */
@@ -153,13 +183,13 @@ function decodeSecret(buf) {
 
 /**
  * The raw keyring secret for the current platform.
- * @param {{platform?: string, run?: typeof runFile}} [opts]
+ * @param {{platform?: string, run?: typeof runFile, env?: object, appDataDir?: string, homeDir?: string, fsImpl?: typeof fs}} [opts]
  * @returns {Promise<{ok: true, text: string} | {ok: false, reason: string}>}
  */
-async function readAgyKeyring({ platform = process.platform, run = runFile, env = process.env } = {}) {
+async function readAgyKeyring({ platform = process.platform, run = runFile, env = process.env, appDataDir, homeDir, fsImpl } = {}) {
   if (platform === 'win32') {
     const encoded = Buffer.from(WINDOWS_READ_SCRIPT, 'utf16le').toString('base64');
-    const res = await run(windowsPowerShell(env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]);
+    const res = await run(windowsPowerShellPath(env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]);
     if (!res.ok) return res;
     const b64 = res.stdout.trim();
     if (!b64) return { ok: false, reason: 'No agy login in Windows Credential Manager' };
@@ -167,19 +197,33 @@ async function readAgyKeyring({ platform = process.platform, run = runFile, env 
     const text = decodeSecret(Buffer.from(b64, 'base64'));
     return text ? { ok: true, text } : { ok: false, reason: 'Unreadable agy login entry' };
   }
+  const allowFileFallback = appDataDir !== undefined || homeDir !== undefined || fsImpl !== undefined || run === runFile;
   if (platform === 'darwin') {
     const res = await run(MAC_SECURITY_BIN, ['find-generic-password', '-s', AGY_KEYRING_SERVICE, '-a', AGY_KEYRING_ACCOUNT, '-w']);
-    if (!res.ok) return { ok: false, reason: 'No agy login in the macOS keychain' };
-    const raw = res.stdout.trim();
-    const text = raw.startsWith(GO_KEYRING_BASE64)
-      ? decodeSecret(Buffer.from(raw.slice(GO_KEYRING_BASE64.length), 'base64'))
-      : raw;
-    return text ? { ok: true, text } : { ok: false, reason: 'Unreadable agy login entry' };
+    if (res.ok) {
+      const raw = res.stdout.trim();
+      const text = raw.startsWith(GO_KEYRING_BASE64)
+        ? decodeSecret(Buffer.from(raw.slice(GO_KEYRING_BASE64.length), 'base64'))
+        : raw;
+      if (text) return { ok: true, text };
+      return { ok: false, reason: 'Unreadable agy login entry' };
+    }
+    if (allowFileFallback) {
+      const fromFile = readAgyOAuthFile(agyOAuthTokenPath({ appDataDir, homeDir, env, platform }), fsImpl || fs);
+      if (fromFile.ok) return fromFile;
+    }
+    return { ok: false, reason: 'No agy login in the macOS keychain' };
   }
   const res = await run('secret-tool', ['lookup', 'service', AGY_KEYRING_SERVICE, 'username', AGY_KEYRING_ACCOUNT]);
-  if (!res.ok) return { ok: false, reason: 'No agy login in the keyring (secret-tool)' };
-  const text = res.stdout.trim();
-  return text ? { ok: true, text } : { ok: false, reason: 'No agy login in the keyring (secret-tool)' };
+  if (res.ok) {
+    const text = res.stdout.trim();
+    if (text) return { ok: true, text };
+  }
+  if (allowFileFallback) {
+    const fromFile = readAgyOAuthFile(agyOAuthTokenPath({ appDataDir, homeDir, env, platform }), fsImpl || fs);
+    if (fromFile.ok) return fromFile;
+  }
+  return { ok: false, reason: 'No agy login in the keyring (secret-tool)' };
 }
 
 /**
@@ -362,6 +406,9 @@ module.exports = {
   AGY_QUOTA_HOST,
   AGY_QUOTA_PATH,
   AGY_MODEL_QUOTA_PATH,
+  AGY_OAUTH_TOKEN_FILE,
+  agyOAuthTokenPath,
+  readAgyOAuthFile,
   parseAgyModelQuota,
   readAgyKeyring,
   parseAgyCredential,

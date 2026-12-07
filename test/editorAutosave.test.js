@@ -171,3 +171,19 @@ test('Settings rows: state text and junk-proof parsing', () => {
   assert.equal(installedMinutes([{ state: 'absent' }, { state: 'installed', minutes: 10 }]), 10);
   assert.equal(installedMinutes([]), 5);
 });
+
+test('defaultBlenderConfigDir resolves macOS, Windows, and Linux paths via platform.appDataDir', () => {
+  const { defaultBlenderConfigDir } = require('../src/editorAutosave');
+  assert.equal(
+    defaultBlenderConfigDir({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/Library/Application Support/Blender',
+  );
+  assert.equal(
+    defaultBlenderConfigDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\mati\\AppData\\Roaming' } }),
+    'C:\\Users\\mati\\AppData\\Roaming\\Blender Foundation\\Blender',
+  );
+  assert.equal(
+    defaultBlenderConfigDir({ platform: 'linux', env: { HOME: '/home/mati' } }),
+    '/home/mati/.config/blender',
+  );
+});

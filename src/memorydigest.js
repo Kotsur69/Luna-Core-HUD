@@ -205,8 +205,8 @@ const MAX_ERROR_SCAN_CHARS = 16 * 1024;
 const USER_REQUEST_RE = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/;
 /** Blocks agy adds to a prompt: not something the user said. */
 const AGY_INJECTED_RE = /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>[\s\S]*?<\/\1>/g;
-/** agy's result header: "Created At: ...\nCompleted At: ...\n", repeated. */
-const AGY_RESULT_HEADER_RE = /^(?:(?:Created|Completed) At: [^\n]*\n)+/;
+/** agy's result header: "Created At: ...\nCompleted At: ...\n", repeated (LF or CRLF). */
+const AGY_RESULT_HEADER_RE = /^(?:(?:Created|Completed) At: [^\r\n]*\r?\n)+/;
 /** The argument that says what an agy call was about (CLI and IDE tool names). */
 const AGY_SUBJECT = [
   'CommandLine', 'Command', 'Path', 'AbsolutePath', 'TargetFile', 'FilePath', 'File',

@@ -286,3 +286,30 @@ test('mergeUsage does not mutate the rows it was given', () => {
   assert.equal(servers[0].calls, 0);
   assert.equal(servers[0].status, 'never');
 });
+
+test('mcphealth handles darwin paths, Windows project labels on POSIX, and dotted win32 dirs in spawnPlan', () => {
+  const { configFile, projectsDir } = require('../src/mcphealth.js');
+  const path = require('path');
+  assert.equal(configFile('/Users/mati'), path.join('/Users/mati', '.claude.json'));
+  assert.equal(projectsDir('/Users/mati'), path.join('/Users/mati', '.claude', 'projects'));
+
+  const rows = collectServers({
+    projects: {
+      '/Users/mati/Documents/Repos/Luna-Core-HUD': { mcpServers: { macSrv: { command: '/opt/homebrew/bin/uvx' } } },
+      'C:\\Users\\mati\\repos\\win-app\\': { mcpServers: { winSrv: { command: 'npx' } } },
+    },
+  });
+  const byName = Object.fromEntries(rows.map((r) => [r.name, r]));
+  assert.equal(byName.macSrv.scopeLabel, 'Luna-Core-HUD');
+  assert.equal(byName.winSrv.scopeLabel, 'win-app');
+
+  // On darwin, never wrap through cmd.exe; on win32, a dot in a parent dir is not an exe extension.
+  assert.deepEqual(spawnPlan('/opt/homebrew/bin/npx', ['-y', 'pkg'], 'darwin'), {
+    file: '/opt/homebrew/bin/npx',
+    args: ['-y', 'pkg'],
+  });
+  assert.deepEqual(spawnPlan('C:\\tools.v2\\npx', ['-y'], 'win32'), {
+    file: 'cmd.exe',
+    args: ['/c', 'C:\\tools.v2\\npx', '-y'],
+  });
+});

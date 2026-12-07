@@ -105,16 +105,57 @@ test('usageToMetrics clamps percent to 0..1 even with override', () => {
 
 test('encodeProjectDir replaces every non-alphanumeric character with a hyphen', () => {
   assert.equal(encodeProjectDir('C:\\Users\\mmazur\\.local\\bin'), 'C--Users-mmazur--local-bin');
+  assert.equal(encodeProjectDir('C:\\Users\\mmazur\\repo\\'), 'C--Users-mmazur-repo');
+  assert.equal(encodeProjectDir('C:\\'), 'C--');
 });
 
-test('encodeProjectDir handles a POSIX path', () => {
+test('encodeProjectDir handles POSIX / macOS paths and roots', () => {
   assert.equal(encodeProjectDir('/home/mati/repos/Luna-Core-HUD'), '-home-mati-repos-Luna-Core-HUD');
+  assert.equal(encodeProjectDir('/Users/mati/Documents/Repos/Luna-Core-HUD'), '-Users-mati-Documents-Repos-Luna-Core-HUD');
+  assert.equal(encodeProjectDir('/Users/mati/Documents/Repos/Luna-Core-HUD/'), '-Users-mati-Documents-Repos-Luna-Core-HUD');
+  assert.equal(encodeProjectDir('/Users/mati/.local/share'), '-Users-mati--local-share');
+  assert.equal(encodeProjectDir('/'), '-');
 });
 
 test('encodeProjectDir does not choke on empty/invalid input', () => {
   assert.equal(encodeProjectDir(''), '');
   assert.equal(encodeProjectDir(null), '');
   assert.equal(encodeProjectDir(undefined), '');
+});
+
+test('observerPaths resolves ~/.claude paths for both darwin and win32 and stays backwards-compatible with observer.js', () => {
+  const observerPaths = require('../src/observerPaths');
+  const observer = require('../src/observer');
+  assert.equal(observer.encodeProjectDir, observerPaths.encodeProjectDir);
+  assert.equal(observer.PROJECTS_DIR, observerPaths.PROJECTS_DIR);
+  assert.equal(observer.SESSIONS_DIR, observerPaths.SESSIONS_DIR);
+
+  assert.equal(
+    observerPaths.claudeProjectsDir({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.claude/projects',
+  );
+  assert.equal(
+    observerPaths.claudeSessionsDir({ platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.claude/sessions',
+  );
+  assert.equal(
+    observerPaths.projectTranscriptsDir('/Users/mati/Documents/Repos/app', { platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.claude/projects/-Users-mati-Documents-Repos-app',
+  );
+  assert.equal(
+    observerPaths.sessionTranscriptPath('/Users/mati/Documents/Repos/app', 'sess-123', { platform: 'darwin', homeDir: '/Users/mati' }),
+    '/Users/mati/.claude/projects/-Users-mati-Documents-Repos-app/sess-123.jsonl',
+  );
+  assert.equal(
+    observerPaths.claudeProjectsDir({ platform: 'win32', env: { USERPROFILE: 'C:\\Users\\mati' } }),
+    'C:\\Users\\mati\\.claude\\projects',
+  );
+  assert.equal(
+    observerPaths.projectTranscriptsDir('C:\\Users\\mati\\repo', { platform: 'win32', homeDir: 'C:\\Users\\mati' }),
+    'C:\\Users\\mati\\.claude\\projects\\C--Users-mati-repo',
+  );
+  assert.equal(observerPaths.projectTranscriptsDir('', { platform: 'darwin', homeDir: '/Users/mati' }), null);
+  assert.equal(observerPaths.sessionTranscriptPath('/Users/mati/repo', '', { platform: 'darwin', homeDir: '/Users/mati' }), null);
 });
 
 // ---- detectTools ------------------------------------------------------------
