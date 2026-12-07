@@ -508,7 +508,9 @@ export function ensureTerm(sessionId) {
     // NOT Ctrl+Shift+V: Chromium maps that to paste-as-plain-text, which
     // strips the image outright (same probe: items=0). It reaches the pty as
     // text on its own and needs nothing from us.
-    const isPasteChord = isTerminalPasteChord(event);
+    const isPasteChord =
+      hasPrimaryModifier(event) && !event.altKey && !event.shiftKey
+      && (event.key === 'v' || event.key === 'V');
     if (isPasteChord) return false;
 
     // Any other real key drops the anchor, so the next Ctrl+Shift+Arrow

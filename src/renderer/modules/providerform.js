@@ -345,7 +345,7 @@ function platformCliExample(template, platform) {
   if (isMacPlatform(platform)) {
     return cli === 'claude' ? '~/.local/bin/claude' : `/opt/homebrew/bin/${cli}`;
   }
-  return cli === 'claude' ? 'C:\\Users\\...\\.local\\bin\\claude.exe' : `${cli}.cmd`;
+  return cli === 'claude' ? '%USERPROFILE%\\.local\\bin\\claude.exe' : `${cli}.cmd`;
 }
 
 /** Platform-aware section hint key for the AI providers settings block. */
