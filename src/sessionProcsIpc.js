@@ -22,6 +22,8 @@
 
 'use strict';
 
+const { resolvePlatform } = require('./platform');
+
 /** Least time between the end of one snapshot and the start of the next. */
 const DEFAULT_INTERVAL_MS = 5000;
 /**
@@ -41,16 +43,18 @@ const errText = (err) => (err && (err.code || err.message)) || String(err);
 
 class SessionProcsHub {
   /**
-   * @param {{snapshot: (roots: object[]) => Promise<object>, listRoots: () => object[],
+   * @param {{snapshot: (roots: object[], opts?: {platform: string}) => Promise<object>,
+   *   listRoots: () => object[], platform?: string,
    *   intervalMs?: number, now?: () => number, log?: (msg: string) => void,
    *   setTimeout?: Function, clearTimeout?: Function}} deps
    */
-  constructor({ snapshot, listRoots, intervalMs = DEFAULT_INTERVAL_MS, now = Date.now, log, setTimeout: setTimer = setTimeout, clearTimeout: clearTimer = clearTimeout }) {
+  constructor({ snapshot, listRoots, platform, intervalMs = DEFAULT_INTERVAL_MS, now = Date.now, log, setTimeout: setTimer = setTimeout, clearTimeout: clearTimer = clearTimeout }) {
     if (typeof snapshot !== 'function' || typeof listRoots !== 'function') {
       throw new TypeError('SessionProcsHub needs snapshot() and listRoots()');
     }
     this.snapshot = snapshot;
     this.listRoots = listRoots;
+    this.platform = resolvePlatform(platform);
     this.intervalMs = intervalMs;
     this.now = now;
     this.log = typeof log === 'function' ? log : (msg) => console.warn(`[sessionprocs] ${msg}`);
@@ -120,7 +124,7 @@ class SessionProcsHub {
     this.polls++;
     const started = this.now();
     try {
-      const sessions = await this.snapshot(this.listRoots());
+      const sessions = await this.snapshot(this.listRoots(), { platform: this.platform });
       const json = JSON.stringify(sessions);
       if (json === this.lastJson || this.subscribers.size === 0) return;
       this.lastJson = json;

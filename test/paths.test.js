@@ -102,3 +102,35 @@ test('local() never returns a path inside the asar on any packaged branch', () =
     assert.ok(!dir.includes('.asar'), `writable directory landed in asar: ${dir}`);
   }
 });
+
+test('defaultUserDataDir and appDataConfigDir resolve win32 APPDATA and darwin Application Support', () => {
+  assert.strictEqual(
+    paths.defaultUserDataDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\mati\\AppData\\Roaming' } }),
+    'C:\\Users\\mati\\AppData\\Roaming\\LunaCore',
+  );
+  assert.strictEqual(
+    paths.appDataConfigDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\mati\\AppData\\Roaming' } }),
+    'C:\\Users\\mati\\AppData\\Roaming\\LunaCore\\config',
+  );
+  assert.strictEqual(
+    paths.defaultUserDataDir({ platform: 'darwin', env: { HOME: '/Users/mati' } }),
+    '/Users/mati/Library/Application Support/LunaCore',
+  );
+  assert.strictEqual(
+    paths.appDataConfigDir({ platform: 'darwin', env: { HOME: '/Users/mati' } }),
+    '/Users/mati/Library/Application Support/LunaCore/config',
+  );
+});
+
+test('resolveUserDir on packaged darwin uses ~/Library/Application Support/LunaCore/config when userData is omitted', () => {
+  const dir = paths.resolveUserDir({
+    isPackaged: true,
+    userData: null,
+    portableDir: null,
+    bundledDir: BUNDLED,
+    platform: 'darwin',
+    processEnv: { HOME: '/Users/mati' },
+  });
+  assert.strictEqual(dir, '/Users/mati/Library/Application Support/LunaCore/config');
+  assert.ok(!dir.includes('.asar'));
+});

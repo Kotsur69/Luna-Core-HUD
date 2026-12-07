@@ -5,11 +5,9 @@
 // git / npm / node / claude children running: they hold the worktree folder
 // and burn CPU. Two pieces:
 //
-//   killTree(pid)          - Windows: `taskkill /PID <pid> /T /F` (the whole
-//                            tree); elsewhere the descendants are listed with
-//                            `pgrep -P` (recursively), then SIGKILL goes to
-//                            the process group when the child leads one, else
-//                            to the pid, and to every descendant.
+//   killTree(pid)          - delegated to src/platform.js (Windows: taskkill
+//                            /T /F; macOS/POSIX: recursive pgrep -P + process
+//                            group / descendant signalling).
 //   createProcessScope()   - wraps execFile / exec (or any spawn-like impl)
 //                            so every child it starts is remembered until it
 //                            exits; killAll() kills the live ones and closes
@@ -22,95 +20,9 @@
 'use strict';
 
 const { execFile, exec } = require('child_process');
-
-const KILL_TIMEOUT_MS = 15 * 1000;
-// POSIX tree walk bounds: npm -> node -> workers is a few levels deep.
-const MAX_TREE_DEPTH = 8;
-const MAX_TREE_SIZE = 256;
+const { killTree, KILL_TIMEOUT_MS } = require('./platform');
 
 const errText = (err) => (err instanceof Error ? err.message : String(err));
-const firstLine = (text) => String(text || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
-
-/** Runs a kill helper binary; resolves {ok, reason?}. */
-function runKiller(execFileImpl, bin, args) {
-  return new Promise((resolve) => {
-    try {
-      execFileImpl(bin, args, { windowsHide: true, timeout: KILL_TIMEOUT_MS }, (err, _stdout, stderr) =>
-        resolve(err ? { ok: false, reason: firstLine(stderr) || String(err.code || 'failed') } : { ok: true }),
-      );
-    } catch (err) {
-      resolve({ ok: false, reason: errText(err) });
-    }
-  });
-}
-
-/**
- * Kills `pid` and its descendants.
- * @param {number} pid
- * @param {{platform?:string, execFileImpl?:Function, killImpl?:(pid:number, signal:string) => void}} [opts]
- * @returns {Promise<{ok:boolean, reason?:string}>}
- */
-async function killTree(pid, opts = {}) {
-  if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: 'badPid' };
-  const platform = opts.platform || process.platform;
-  const execFileImpl = opts.execFileImpl || execFile;
-  if (platform === 'win32') return runKiller(execFileImpl, 'taskkill', ['/PID', String(pid), '/T', '/F']);
-
-  const killImpl = opts.killImpl || ((target, signal) => process.kill(target, signal));
-  // The whole tree is listed first: once a parent is gone its children are
-  // re-parented and can no longer be found by its pid.
-  const descendants = await descendantsOf(pid, execFileImpl);
-  const quietKill = (target) => {
-    try {
-      killImpl(target, 'SIGKILL');
-      return true;
-    } catch {
-      return false; // already gone
-    }
-  };
-  // Not a group leader unless spawned detached: then -pid fails, pid is used.
-  const root = quietKill(-pid) || quietKill(pid);
-  for (const child of descendants) quietKill(child);
-  return root ? { ok: true } : { ok: false, reason: 'notFound' };
-}
-
-/** `pgrep -P` output: child pids, one per line. */
-function listChildren(pid, execFileImpl) {
-  return new Promise((resolve) => {
-    try {
-      execFileImpl('pgrep', ['-P', String(pid)], { windowsHide: true, timeout: KILL_TIMEOUT_MS }, (_err, stdout) =>
-        resolve(
-          String(stdout || '')
-            .split(/\s+/)
-            .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0),
-        ),
-      );
-    } catch {
-      resolve([]); // no pgrep: only the pid itself is killed
-    }
-  });
-}
-
-/** Every descendant of `pid`, breadth first, bounded. */
-async function descendantsOf(pid, execFileImpl) {
-  const seen = new Set([pid]);
-  const out = [];
-  let level = [pid];
-  for (let depth = 0; depth < MAX_TREE_DEPTH && level.length; depth += 1) {
-    const next = [];
-    for (const p of level) {
-      for (const c of await listChildren(p, execFileImpl)) {
-        if (seen.has(c) || out.length >= MAX_TREE_SIZE) continue;
-        seen.add(c);
-        out.push(c);
-        next.push(c);
-      }
-    }
-    level = next;
-  }
-  return out;
-}
 
 /** The callback a spawn-like call was given (always its last function argument). */
 function callbackOf(args) {

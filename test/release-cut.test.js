@@ -1090,8 +1090,8 @@ test('fileLockHolder: EBUSY path, holder lines and words are parsed; no Windows 
   };
   const res = await holder.findLockHolders('C:\\r\\app.asar', { platform: 'win32', exec, env: {} });
   assert.deepEqual(res, { ok: true, holders: [{ pid: 4242, app: 'Electron', exe: 'electron.exe' }] });
-  assert.equal(path.basename(seen[0].bin), 'powershell.exe');
-  assert.ok(path.isAbsolute(seen[0].bin), 'the system powershell by full path');
+  assert.equal(path.win32.basename(seen[0].bin), 'powershell.exe');
+  assert.ok(path.win32.isAbsolute(seen[0].bin), 'the system powershell by full path');
   assert.ok(!seen[0].args.some((a) => a.includes('app.asar')), 'the path never reaches the command line');
   assert.equal(seen[0].file, 'C:\\r\\app.asar');
   assert.equal(seen[0].timeout, holder.LOOKUP_TIMEOUT_MS);

@@ -6,7 +6,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseWindows, parsePosix, dedupeByPort, isSystemPort } = require('../src/ports');
+const {
+  scanPorts,
+  pidOnPort,
+  killProcess,
+  PortWatcher,
+  parseWindows,
+  parsePosix,
+  dedupeByPort,
+  isSystemPort,
+} = require('../src/ports');
 
 // ---- parseWindows (PowerShell output as JSON) ---------------------------
 
@@ -147,4 +156,102 @@ test('isSystemPort keeps ordinary dev processes visible', () => {
 test('isSystemPort survives junk input', () => {
   assert.equal(isSystemPort(null), false);
   assert.equal(isSystemPort({ port: 3000 }), false); // no name
+});
+
+// ---- scanPorts, pidOnPort, killProcess, PortWatcher (win32 & darwin) -------
+
+test('scanPorts runs PowerShell on win32 and tags system ports', async () => {
+  const calls = [];
+  const winJson = JSON.stringify([
+    { port: 3000, procId: 42, name: 'node', addr: '127.0.0.1' },
+    { port: 5040, procId: 9, name: 'svchost', addr: '127.0.0.1' },
+  ]);
+  const execFileImpl = (bin, args, opts, cb) => {
+    calls.push({ bin, args, shell: opts.shell });
+    setImmediate(() => cb(null, winJson, ''));
+  };
+  const rows = await scanPorts({ platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, execFileImpl });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].shell, false);
+  assert.match(calls[0].bin, /powershell\.exe$/i);
+  assert.deepEqual(rows, [
+    { port: 3000, procId: 42, name: 'node', system: false },
+    { port: 5040, procId: 9, name: 'svchost', system: true },
+  ]);
+});
+
+test('scanPorts runs lsof on darwin, handles empty exit 1, and rejects real OS failures', async () => {
+  const calls = [];
+  const execFileImpl = (bin, args, opts, cb) => {
+    calls.push({ bin, args, shell: opts.shell });
+    setImmediate(() => cb(null, LSOF, ''));
+  };
+  const rows = await scanPorts({ platform: 'darwin', execFileImpl });
+  assert.deepEqual(calls, [{ bin: 'lsof', args: ['-nP', '-iTCP', '-sTCP:LISTEN'], shell: false }]);
+  assert.deepEqual(rows, [
+    { port: 3000, procId: 1234, name: 'node', system: false },
+    { port: 8080, procId: 99, name: 'python', system: false },
+  ]);
+
+  const noSockets = (_b, _a, _o, cb) => setImmediate(() => cb(Object.assign(new Error('exit 1'), { code: 1 }), '', ''));
+  assert.deepEqual(await scanPorts({ platform: 'darwin', execFileImpl: noSockets }), []);
+
+  const broken = (_b, _a, _o, cb) => setImmediate(() => cb(Object.assign(new Error('spawn lsof ENOENT'), { code: 'ENOENT' }), '', ''));
+  await assert.rejects(scanPorts({ platform: 'darwin', execFileImpl: broken }), /scanListeningPorts failed.*ENOENT/);
+});
+
+test('pidOnPort delegates to platform.js for darwin and win32', async () => {
+  const execFileImpl = (bin, args, _opts, cb) => {
+    assert.equal(bin, 'lsof');
+    assert.deepEqual(args, ['-nP', '-iTCP:5173', '-sTCP:LISTEN', '-t']);
+    setImmediate(() => cb(null, '8181\n', ''));
+  };
+  assert.equal(await pidOnPort(5173, { platform: 'darwin', execFileImpl }), 8181);
+});
+
+test('killProcess validates pid and delegates to platform killTree on win32 and darwin', async () => {
+  assert.equal(await killProcess(0, { platform: 'darwin' }), false);
+  assert.equal(await killProcess('123', { platform: 'win32' }), false);
+
+  const winCalls = [];
+  const winExec = (bin, args, _opts, cb) => {
+    winCalls.push([bin, args]);
+    setImmediate(() => cb(null, '', ''));
+  };
+  assert.equal(await killProcess(456, { platform: 'win32', execFileImpl: winExec }), true);
+  assert.deepEqual(winCalls, [['taskkill', ['/PID', '456', '/T', '/F']]]);
+
+  const macKilled = [];
+  const macExec = (_b, _a, _o, cb) => setImmediate(() => cb(null, '', ''));
+  assert.equal(
+    await killProcess(789, { platform: 'darwin', execFileImpl: macExec, killImpl: (t, s) => macKilled.push([t, s]) }),
+    true,
+  );
+  assert.deepEqual(macKilled, [[-789, 'SIGKILL']]);
+
+  const logs = [];
+  const failing = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  assert.equal(
+    await killProcess(789, { platform: 'darwin', execFileImpl: macExec, killImpl: failing, log: (m) => logs.push(m) }),
+    false,
+  );
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /EPERM/);
+});
+
+test('PortWatcher reports scan failures via log instead of swallowing or throwing', async () => {
+  const logs = [];
+  const updates = [];
+  const watcher = new PortWatcher(
+    (rows) => updates.push(rows),
+    4000,
+    {
+      scan: async () => { throw new Error('lsof ENOENT'); },
+      log: (msg) => logs.push(msg),
+    },
+  );
+  await watcher.tick();
+  await watcher.tick();
+  assert.deepEqual(updates, []);
+  assert.deepEqual(logs, ['port scan failed: lsof ENOENT']);
 });
