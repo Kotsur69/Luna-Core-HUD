@@ -156,6 +156,9 @@ test('observerPaths resolves ~/.claude paths for both darwin and win32 and stays
   );
   assert.equal(observerPaths.projectTranscriptsDir('', { platform: 'darwin', homeDir: '/Users/mati' }), null);
   assert.equal(observerPaths.sessionTranscriptPath('/Users/mati/repo', '', { platform: 'darwin', homeDir: '/Users/mati' }), null);
+  assert.equal(observerPaths.sessionTranscriptPath('/Users/mati/repo', '../../etc/passwd', { platform: 'darwin', homeDir: '/Users/mati' }), null);
+  assert.equal(observerPaths.sessionTranscriptPath('/Users/mati/repo', 'bad\0id', { platform: 'darwin', homeDir: '/Users/mati' }), null);
+  assert.equal(typeof observerPaths.resolveHomeDir(null), 'string');
 });
 
 // ---- detectTools ------------------------------------------------------------

@@ -153,12 +153,8 @@ function isGatewayInstalled({ env = process.env, platform = process.platform, ho
     }
   } else if (target === 'darwin') {
     const home = resolveHomeDir({ homeDir, env, platform: 'darwin' });
-    candidates.push(
-      '/Applications/FreeLLMAPI.app',
-      path.posix.join(home, 'Applications', 'FreeLLMAPI.app'),
-      '/opt/homebrew/bin/freellmapi',
-      '/usr/local/bin/freellmapi',
-    );
+    candidates.push('/Applications/FreeLLMAPI.app', '/opt/homebrew/bin/freellmapi', '/usr/local/bin/freellmapi');
+    if (home) candidates.push(path.posix.join(home, 'Applications', 'FreeLLMAPI.app'));
     try {
       candidates.push(appDataDir({ platform: 'darwin', env, homeDir: home, appName: 'FreeLLMAPI' }));
     } catch {
@@ -166,7 +162,8 @@ function isGatewayInstalled({ env = process.env, platform = process.platform, ho
     }
   } else {
     const home = resolveHomeDir({ homeDir, env, platform: target });
-    candidates.push('/opt/FreeLLMAPI', '/usr/bin/freellmapi', path.posix.join(home, '.local', 'bin', 'freellmapi'));
+    candidates.push('/opt/FreeLLMAPI', '/usr/bin/freellmapi');
+    if (home) candidates.push(path.posix.join(home, '.local', 'bin', 'freellmapi'));
   }
   return candidates.some((p) => {
     try {

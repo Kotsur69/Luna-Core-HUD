@@ -146,12 +146,13 @@ function runFile(cmd, args) {
  * @returns {string}
  */
 function agyOAuthTokenPath(opts = {}) {
-  const base = typeof opts.appDataDir === 'string' && opts.appDataDir
-    ? opts.appDataDir
-    : agyAppDataDir(opts);
-  const hasExplicitPlatform = Boolean(opts && typeof opts.platform === 'string' && opts.platform);
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const base = typeof o.appDataDir === 'string' && o.appDataDir
+    ? o.appDataDir
+    : agyAppDataDir(o);
+  const hasExplicitPlatform = typeof o.platform === 'string' && o.platform;
   if (!hasExplicitPlatform) return path.join(base, AGY_OAUTH_TOKEN_FILE);
-  return resolvePlatform(opts) === 'win32'
+  return resolvePlatform(o) === 'win32'
     ? path.win32.join(base, AGY_OAUTH_TOKEN_FILE)
     : path.posix.join(base, AGY_OAUTH_TOKEN_FILE);
 }

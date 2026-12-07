@@ -82,8 +82,12 @@ function runProcDefault(file, args, { timeoutMs, input, env } = {}) {
   });
 }
 
-/** Safely single-quotes one argument for a POSIX sh script. */
-const posixShellQuote = (arg) => `'${String(arg).replace(/'/g, "'\\''")}'`;
+/** Safely single-quotes one argument for a POSIX sh script; rejects NUL bytes. */
+function posixShellQuote(arg) {
+  const s = String(arg);
+  if (s.includes('\0')) throw new RangeError('posixShellQuote: NUL byte not allowed');
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
 
 /**
  * Builds a self-cleaning `.command` launcher script for macOS Terminal.app.
@@ -111,7 +115,14 @@ function spawnConsoleDefault(file, args, { env, platform = process.platform } = 
       return;
     }
     const child = spawn('/usr/bin/open', ['-a', 'Terminal', script], { detached: true, stdio: 'ignore', shell: false, env, cwd: os.tmpdir() });
-    child.on('error', (err) => console.error('[mission] news configure console:', err && err.message));
+    child.on('error', (err) => {
+      try {
+        fs.unlinkSync(script);
+      } catch {
+        // Already removed or inaccessible.
+      }
+      console.error('[mission] news configure console:', err && err.message);
+    });
     child.unref();
     return;
   }

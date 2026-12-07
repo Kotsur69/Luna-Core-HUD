@@ -626,6 +626,7 @@ test('darwin: pythonCandidates prefers python3 (no py -3), childEnv drops Window
   assert.match(script, /^#!\/bin\/sh\nrm -f -- "\$0"\nexec /);
   assert.ok(script.includes("'/Users/mati/Library/Application Support/LunaCore/bin/python'"));
   assert.ok(script.includes("'arg'\\''with'\\''quote'"));
+  assert.throws(() => newsMod.darwinConsoleScript('/bin/python3', ['bad\0arg']), /NUL/);
 
   // Full darwin setup + fetch path uses bin/python and never invokes `py`.
   const venv = fs.mkdtempSync(path.join(os.tmpdir(), 'venv-mac-'));

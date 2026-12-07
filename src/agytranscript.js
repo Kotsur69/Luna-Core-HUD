@@ -117,8 +117,8 @@ const MODEL_SETTING_RE = /setting `Model Selection` from [^\n]*? to ([^\n]+?)\.(
 /** agy model ids: gemini-4-hydrogen-xhigh, gemini-3.8-flash-low, ... */
 const GEMINI_ID_RE = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)(?:-(low|medium|high|xhigh))?$/;
 const LEVEL_LABEL = Object.freeze({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh' });
-/** agy's result header: "Created At: ...\nCompleted At: ...\n", repeated. */
-const RESULT_HEADER_RE = /^(?:(?:Created|Completed) At: [^\n]*\n)+/;
+/** agy's result header: "Created At: ...\nCompleted At: ...\n", repeated (LF or CRLF). */
+const RESULT_HEADER_RE = /^(?:(?:Created|Completed) At: [^\r\n]*\r?\n)+/;
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 // eslint-disable-next-line no-control-regex

@@ -28,15 +28,16 @@ const { resolvePlatform } = require('./platform');
  * @returns {string}
  */
 function resolveHomeDir(opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
   const trimStr = (v) => (typeof v === 'string' ? v.trim() : '');
-  const explicitHome = trimStr(opts.homeDir);
+  const explicitHome = trimStr(o.homeDir);
   if (explicitHome) return explicitHome;
-  const hasExplicitEnv = Boolean(opts && Object.prototype.hasOwnProperty.call(opts, 'env') && opts.env);
+  const hasExplicitEnv = Boolean(Object.prototype.hasOwnProperty.call(o, 'env') && o.env);
   if (hasExplicitEnv) {
-    const platform = resolvePlatform(opts);
+    const platform = resolvePlatform(o);
     const fromEnv = platform === 'win32'
-      ? (trimStr(opts.env.USERPROFILE) || trimStr(opts.env.HOME))
-      : trimStr(opts.env.HOME);
+      ? (trimStr(o.env.USERPROFILE) || trimStr(o.env.HOME))
+      : trimStr(o.env.HOME);
     if (fromEnv) return fromEnv;
   }
   return os.homedir();
@@ -110,19 +111,23 @@ function encodeProjectDir(cwd) {
 function projectTranscriptsDir(cwd, opts = {}) {
   const encoded = encodeProjectDir(cwd);
   if (!encoded) return null;
-  const base = typeof opts.projectsDir === 'string' && opts.projectsDir ? opts.projectsDir : claudeProjectsDir(opts);
-  return joinForPlatform(opts, base, encoded);
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const base = typeof o.projectsDir === 'string' && o.projectsDir ? o.projectsDir : claudeProjectsDir(o);
+  return joinForPlatform(o, base, encoded);
 }
+
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
  * Path to a specific Claude Code session transcript `<cwd-dir>/<sessionUuid>.jsonl`.
+ * Validates `sessionUuid` at the boundary so path traversal segments never escape.
  * @param {string} cwd
  * @param {string} sessionUuid
  * @param {{projectsDir?:string, homeDir?:string, env?:Record<string, string|undefined>, platform?:string}} [opts]
  * @returns {string|null}
  */
 function sessionTranscriptPath(cwd, sessionUuid, opts = {}) {
-  if (typeof sessionUuid !== 'string' || !sessionUuid) return null;
+  if (typeof sessionUuid !== 'string' || !SAFE_SESSION_ID_RE.test(sessionUuid)) return null;
   const dir = projectTranscriptsDir(cwd, opts);
   return dir ? joinForPlatform(opts, dir, `${sessionUuid}.jsonl`) : null;
 }

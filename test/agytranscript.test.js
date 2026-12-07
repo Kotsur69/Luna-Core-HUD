@@ -1737,4 +1737,13 @@ test('watcher: matches macOS /var vs /private/var symlinked workspace paths', (t
   watcher.safeTick();
   assert.equal(watcher.pinned && watcher.pinned.id, ID_A);
   watcher.stop();
+
+  // Reverse direction: canonical cwd matches symlinked DB workspace entry too.
+  const root2 = makeAppData(null);
+  writeSummaryRows(root2, [{ id: ID_B, folder: aliasDir }]);
+  const { watcher: w2 } = makeWatcher(root2, realDir);
+  writeTranscript(root2, ID_B, `${line({ type: 'USER_INPUT', content: 'hi' })}\n`);
+  w2.safeTick();
+  assert.equal(w2.pinned && w2.pinned.id, ID_B);
+  w2.stop();
 });

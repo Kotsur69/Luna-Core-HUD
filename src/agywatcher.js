@@ -424,17 +424,37 @@ class AgyTranscriptWatcher {
       this.warnOnce('workspaces-skipped', `${SUMMARIES_DB}: ignored ${ws.skipped} row(s) that did not validate`);
     }
     const own = pool.filter((t) => !ws.parents.has(t.id));
-    // On macOS, /var and /tmp symlink into /private; compare against both the
-    // raw cwd and its canonical realpath when they differ.
+    // On macOS, /var and /tmp symlink into /private; compare symmetrically
+    // against both raw paths and canonical realpaths when they differ.
+    const realCache = new Map();
+    const realOf = (dir) => {
+      if (realCache.has(dir)) return realCache.get(dir);
+      let real = '';
+      try {
+        real = fs.realpathSync(dir);
+      } catch {
+        real = '';
+      }
+      realCache.set(dir, real);
+      return real;
+    };
     const cwds = [this.cwd];
-    try {
-      const realCwd = fs.realpathSync(this.cwd);
-      if (realCwd && realCwd !== this.cwd) cwds.push(realCwd);
-    } catch {
-      // cwd may not exist on disk in synthetic tests; raw cwd still applies.
-    }
+    const realCwd = realOf(this.cwd);
+    if (realCwd && realCwd !== this.cwd) cwds.push(realCwd);
+    const expandedFolders = (folders) => {
+      if (!Array.isArray(folders) || folders.length === 0) return folders;
+      const out = [...folders];
+      for (const f of folders) {
+        const real = realOf(f);
+        if (real) {
+          const key = pathKey(real);
+          if (!out.includes(key)) out.push(key);
+        }
+      }
+      return out;
+    };
     const matchOf = (t) => {
-      const folders = ws.byId.get(t.id);
+      const folders = expandedFolders(ws.byId.get(t.id));
       let contains = false;
       for (const candidate of cwds) {
         const m = workspaceMatch(folders, candidate);
