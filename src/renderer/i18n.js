@@ -49,6 +49,8 @@ const I18N_DICT = {
     'shotpaste.label': 'Wklejanie zrzutow ekranu',
     'shotpaste.hint':
       'Ctrl+V ze zrzutem ekranu (Win+Shift+S) zapisuje PNG w %TEMP% i wkleja sciezke do pliku - w tej formie Claude Code czyta obrazy. Domyslnie wlaczone.',
+    'shotpaste.hint.mac':
+      'Cmd+V ze zrzutem ekranu (Cmd+Shift+4) zapisuje PNG w /tmp i wkleja sciezke do pliku - w tej formie Claude Code czyta obrazy. Domyslnie wlaczone.',
     'shotpaste.on': 'wlaczone',
     'shotpaste.off': 'wylaczone',
     'todotools.label': 'Narzedzia To-do dla Claude',
@@ -92,6 +94,8 @@ const I18N_DICT = {
     'termcustom.section.providers': 'Dostawcy AI',
     'providers.hint':
       'Dodaj wlasny profil dostawcy (GLM, Kimi, Ollama, ...) bez edycji plikow JSON. Klucz API zapisuje sie lokalnie w config/profiles.local.json i nigdy nie wraca do interfejsu.',
+    'providers.hint.mac':
+      'Dodaj wlasny profil dostawcy (GLM, Kimi, Ollama, ...) bez edycji plikow JSON. Klucz API zapisuje sie lokalnie w ~/Library/Application Support/LunaCore/config/profiles.local.json i nigdy nie wraca do interfejsu.',
     'providers.loading': 'Wczytywanie...',
     'providers.empty': 'Brak wlasnych profili dostawcow.',
     'providers.other': 'Pozostale profile ({n}) sa zapisane w plikach i edytuje sie je recznie.',
@@ -165,6 +169,7 @@ const I18N_DICT = {
     'accounts.usage.connected': "Polaczono limity: {email}",
     'accounts.usage.err.busy': "Inne logowanie juz trwa.",
     'accounts.usage.err.noClaude': "Nie znaleziono claude.exe w PATH.",
+    'accounts.usage.err.noClaude.mac': "Nie znaleziono claude w PATH.",
     'accounts.usage.err.timeout': "Logowanie nie zakonczylo sie w 5 min.",
     'accounts.usage.err.loginFailed': "Logowanie nie powiodlo sie - sprobuj ponownie.",
     'accounts.usage.err.noMainLogin': "Brak glownego logowania w ~/.claude - uruchom najpierw `claude`.",
@@ -363,6 +368,8 @@ const I18N_DICT = {
     'providers.note.autoModel': 'Model jest wybierany automatycznie z lokalnego serwera.',
     'providers.note.native':
       'Uruchamia wlasne CLI dostawcy zamiast claude (musi byc zainstalowane i w PATH). Przy pierwszym starcie zaloguj sie kontem w karcie (darmowy plan wystarczy). Klucz API jest opcjonalny - na pozniej, gdy bedziesz miec platne konto.',
+    'providers.note.native.mac':
+      'Uruchamia wlasne CLI dostawcy zamiast claude (musi byc zainstalowane i w PATH, np. /opt/homebrew/bin, /usr/local/bin albo ~/.local/bin). Przy pierwszym starcie zaloguj sie kontem w karcie (darmowy plan wystarczy). Klucz API jest opcjonalny - na pozniej, gdy bedziesz miec platne konto.',
     'providers.localLaunch.title': 'Uruchamianie lokalnego modelu',
     'providers.localLaunch.shim': 'Poprawka zapytan dla LM Studio',
     'providers.localLaunch.shimHint': 'Przepisuje wiadomosci systemowe w trakcie rozmowy, ktore LM Studio odrzuca bledem 400. Zostaw wlaczone.',
@@ -503,6 +510,7 @@ const I18N_DICT = {
 
     // Session tabs
     'tabs.new': 'Nowa sesja (Ctrl+T)',
+    'tabs.new.mac': 'Nowa sesja (Cmd+T)',
     'autosave.title': 'Autozapis w edytorach',
     'autosave.hint': 'Instaluje maly skrypt w projektach Unity i w Blenderze, ktory co kilka minut zapisuje prace. Dziala takze, gdy LunaCore jest zamkniete.',
     'autosave.interval': 'Zapisuj co',
@@ -519,6 +527,7 @@ const I18N_DICT = {
     'tabs.resume': 'Wznow ({n})',
     'tabs.resume.title': 'Otworz ponownie karty z poprzedniego uruchomienia (np. po awarii) - kazda wraca do swojej rozmowy. Prawy przycisk: odrzuc.',
     'tabs.close': 'Zamknij sesje (Ctrl+W)',
+    'tabs.close.mac': 'Zamknij sesje (Cmd+W)',
     'tabs.phone': 'Sterowane z telefonu (tylko podglad)',
     'tabs.status.working': 'Pracuje',
     'tabs.status.done': 'Gotowe - jeszcze nie ogladane',
@@ -618,9 +627,13 @@ const I18N_DICT = {
     'skills.search.empty': 'Brak skilli dla tego filtra.',
     'skills.rescan.title': 'Odswiez liste skilli',
     'palette.chip.title': 'Paleta komend (Ctrl+K)',
+    'palette.chip.title.mac': 'Paleta komend (Cmd+K)',
     'termcustom.chip.title': 'Ustawienia (Ctrl+L)',
+    'termcustom.chip.title.mac': 'Ustawienia (Cmd+L)',
     'gitquick.chip.title': 'Szybkie akcje Git (Ctrl+G)',
+    'gitquick.chip.title.mac': 'Szybkie akcje Git (Cmd+G)',
     'shortcuts.chip.title': 'Skroty klawiszowe (Ctrl+/)',
+    'shortcuts.chip.title.mac': 'Skroty klawiszowe (Cmd+/)',
     'termlink.tooltip': 'Otworz w edytorze',
     'termlink.failed': 'Nie udalo sie otworzyc pliku w edytorze',
     'termlink.failed.badPath': 'Nie mozna otworzyc: sciezka poza katalogiem projektu albo plik nie istnieje',
@@ -950,6 +963,7 @@ const I18N_DICT = {
     'shortcuts.hub': 'Centrum powiadomien (co czeka na ciebie)',
     'life.title': 'Zycie',
     'life.chip.title': 'Zycie - budzet, rachunki, cele (Ctrl+Shift+N)',
+    'life.chip.title.mac': 'Zycie - budzet, rachunki, cele (Cmd+Shift+N)',
     'life.confirm': 'Na pewno?',
     'life.save': 'Zapisz',
     'life.cancel': 'Anuluj',
@@ -1457,15 +1471,19 @@ const I18N_DICT = {
     'life.remind.soon': '{name} - {amount}, termin {date}',
     'life.remind.overdue': '{name} - {amount}, po terminie ({date})',
     'mc.chip.title': 'Mission Control - poczta, kalendarz, telemetria, newsy (Ctrl+Shift+M)',
+    'mc.chip.title.mac': 'Mission Control - poczta, kalendarz, telemetria, newsy (Cmd+Shift+M)',
     'mc.err.maybeCreated': 'Brak potwierdzenia - wydarzenie moglo powstac. Sprawdz kalendarz przed ponowieniem.',
     'mc.mail.modelNote': 'Nadawcy i tematy streszcza model - w razie watpliwosci sprawdz w Gmailu.',
     'mc.cal.draftOpen': 'Najpierw dodaj albo anuluj otwarty szkic.',
     'mc.panel.title': 'Mission Control',
     'mc.panel.toggle': 'przelacz',
     'shortcuts.askTool': 'Zapytaj o narzedzie lub plan dzialania (w polu filtra w Ctrl+B)',
+    'shortcuts.askTool.mac': 'Zapytaj o narzedzie lub plan dzialania (w polu filtra w Cmd+B)',
     'shortcuts.mark': 'Zaznaczanie tekstu z klawiatury',
     'shortcuts.copySel': 'Kopiuj zaznaczenie (gdy cos zaznaczone; inaczej przerywa proces w terminalu)',
+    'shortcuts.copySel.mac': 'Kopiuj zaznaczenie (Ctrl+C zawsze przerywa proces w terminalu)',
     'shortcuts.pasteShot': 'Wklej zrzut ekranu (Win+Shift+S) jako sciezke do pliku',
+    'shortcuts.pasteShot.mac': 'Wklej zrzut ekranu (Cmd+Shift+4) jako sciezke do pliku',
     'shortcuts.pageTerm': 'Stronicuj terminal kolkiem myszy (dziala tez w pelnoekranowych TUI)',
     'shortcuts.close': 'Zamknij otwarta nakladke lub wyczysc pole wyszukiwania',
     'shortcuts.activate': 'Uaktywnij zaznaczony wiersz albo zwin naglowek panelu',
@@ -1473,6 +1491,7 @@ const I18N_DICT = {
     'shortcuts.skipBoot': 'Pomin animacje startowa',
     'shortcuts.anyKey': 'dowolny klawisz',
     'shortcuts.macNote': 'Na macOS Cmd zastepuje Ctrl.',
+    'shortcuts.macNote.mac': 'Cmd obsluguje skroty HUD; Ctrl+C nadal przerywa proces w terminalu.',
     'ctx.waiting': 'Oczekiwanie na transcript sesji...',
     'ctx.copyPath.title': 'Kopiuj sciezke transcriptu tej sesji (.jsonl)',
     'burn.collecting': 'Zbieranie probek...',
@@ -1535,6 +1554,7 @@ const I18N_DICT = {
     'palette.foot.send': 'wyslij prompt',
     'palette.foot.close': 'zamknij',
     'libraries.chip.title': 'Polecane biblioteki i narzedzia (Ctrl+B)',
+    'libraries.chip.title.mac': 'Polecane biblioteki i narzedzia (Cmd+B)',
     'libraries.input.ph': 'Filtruj biblioteki i narzedzia... albo /ask <pytanie>',
     'libraries.input.aria': 'Filtruj biblioteki i narzedzia',
     'libraries.close': 'Zamknij',
@@ -1845,6 +1865,7 @@ const I18N_DICT = {
     'todo.original': 'Oryginalna notatka',
     'todo.save': 'Zapisz',
     'todo.saveHint': 'Zapisz (Ctrl+Enter)',
+    'todo.saveHint.mac': 'Zapisz (Cmd+Enter)',
     'todo.cancel': 'Anuluj',
     'todo.cancelHint': 'Anuluj (Esc)',
     'todo.files': 'plikow: {n}',
@@ -2160,6 +2181,7 @@ const I18N_DICT = {
     'orch.retry': 'Ponow',
     'orch.kill': 'Zatrzymaj wszystko',
     'orch.kill.hint': 'Kill switch (Ctrl+Shift+K): zadnych nowych workerow, Esc do dzialajacych, worktree zostaja.',
+    'orch.kill.hint.mac': 'Kill switch (Cmd+Shift+K): zadnych nowych workerow, Esc do dzialajacych, worktree zostaja.',
     'orch.workers': 'workery: {model} · uprawnienia: {perm}',
     'orch.paused': 'Limit uzycia - przebieg wstrzymany do {time}, potem workery same kontynuuja.',
     'orch.free.paused': 'Darmowe modele kodowania ograniczone - ponowna proba o {time}',
@@ -3105,6 +3127,7 @@ const I18N_DICT = {
     'palette.hint.skillCopy': 'kopiuj nazwe',
     // --- notification hub: face chip + right drawer (hubicon.js, hubpanel.js) ---
     'hub.chip.title': 'Centrum powiadomien (Ctrl+Shift+H)',
+    'hub.chip.title.mac': 'Centrum powiadomien (Cmd+Shift+H)',
     'hub.chip.label': 'Centrum powiadomien',
     'hub.chip.count': 'Centrum powiadomien - czeka na ciebie: {n}',
     'hub.title': 'Centrum powiadomien',
@@ -3576,6 +3599,8 @@ const I18N_DICT = {
     'shotpaste.label': 'Screenshot paste',
     'shotpaste.hint':
       'Ctrl+V of a screenshot (Win+Shift+S) writes a PNG under %TEMP% and pastes its file path - the form Claude Code reads an image in. On by default.',
+    'shotpaste.hint.mac':
+      'Cmd+V of a screenshot (Cmd+Shift+4) writes a PNG under /tmp and pastes its file path - the form Claude Code reads an image in. On by default.',
     'shotpaste.on': 'on',
     'shotpaste.off': 'off',
     'todotools.label': 'To-do tools for Claude',
@@ -3619,6 +3644,8 @@ const I18N_DICT = {
     'termcustom.section.providers': 'AI providers',
     'providers.hint':
       "Add your own provider profile (GLM, Kimi, Ollama, ...) without editing JSON by hand. The API key is stored locally in config/profiles.local.json and never comes back to the UI.",
+    'providers.hint.mac':
+      "Add your own provider profile (GLM, Kimi, Ollama, ...) without editing JSON by hand. The API key is stored locally in ~/Library/Application Support/LunaCore/config/profiles.local.json and never comes back to the UI.",
     'providers.loading': 'Loading...',
     'providers.empty': 'No provider profiles yet.',
     'providers.other': 'The remaining profiles ({n}) come from config files and are edited by hand.',
@@ -3692,6 +3719,7 @@ const I18N_DICT = {
     'accounts.usage.connected': "Usage connected: {email}",
     'accounts.usage.err.busy': "Another login is already running.",
     'accounts.usage.err.noClaude': "claude.exe not found on PATH.",
+    'accounts.usage.err.noClaude.mac': "claude not found on PATH.",
     'accounts.usage.err.timeout': "The login did not finish within 5 min.",
     'accounts.usage.err.loginFailed': "The login failed - try again.",
     'accounts.usage.err.noMainLogin': "No main login in ~/.claude - run `claude` first.",
@@ -3890,6 +3918,8 @@ const I18N_DICT = {
     'providers.note.autoModel': 'The model is picked automatically from the local server.',
     'providers.note.native':
       'Launches the provider\'s own CLI instead of claude (it must be installed and on PATH). On first start, sign in with your account inside the tab (the free plan is enough). The API key is optional - for later, once you have a paid account.',
+    'providers.note.native.mac':
+      'Launches the provider\'s own CLI instead of claude (it must be installed and on PATH, e.g. /opt/homebrew/bin, /usr/local/bin or ~/.local/bin). On first start, sign in with your account inside the tab (the free plan is enough). The API key is optional - for later, once you have a paid account.',
     'providers.localLaunch.title': 'Local model launch',
     'providers.localLaunch.shim': 'LM Studio request fix',
     'providers.localLaunch.shimHint': 'Rewrites the mid-conversation system messages LM Studio rejects with a 400. Leave it on.',
@@ -4029,6 +4059,7 @@ const I18N_DICT = {
 
     // Session tabs
     'tabs.new': 'New session (Ctrl+T)',
+    'tabs.new.mac': 'New session (Cmd+T)',
     'autosave.title': 'Editor auto-save',
     'autosave.hint': 'Installs a small script in your Unity projects and in Blender that saves your work every few minutes. It keeps working while LunaCore is closed.',
     'autosave.interval': 'Save every',
@@ -4045,6 +4076,7 @@ const I18N_DICT = {
     'tabs.resume': 'Resume ({n})',
     'tabs.resume.title': 'Reopen the tabs of the last run (e.g. after a crash) - each returns to its own conversation. Right-click: dismiss.',
     'tabs.close': 'Close session (Ctrl+W)',
+    'tabs.close.mac': 'Close session (Cmd+W)',
     'tabs.phone': 'Driven from phone (read-only)',
     'tabs.status.working': 'Working',
     'tabs.status.done': 'Done - not viewed yet',
@@ -4144,9 +4176,13 @@ const I18N_DICT = {
     'skills.search.empty': 'No skills match that filter.',
     'skills.rescan.title': 'Rescan skills',
     'palette.chip.title': 'Command palette (Ctrl+K)',
+    'palette.chip.title.mac': 'Command palette (Cmd+K)',
     'termcustom.chip.title': 'Settings (Ctrl+L)',
+    'termcustom.chip.title.mac': 'Settings (Cmd+L)',
     'gitquick.chip.title': 'Quick git actions (Ctrl+G)',
+    'gitquick.chip.title.mac': 'Quick git actions (Cmd+G)',
     'shortcuts.chip.title': 'Keyboard shortcuts (Ctrl+/)',
+    'shortcuts.chip.title.mac': 'Keyboard shortcuts (Cmd+/)',
     'termlink.tooltip': 'Open in editor',
     'termlink.failed': 'Could not open the file in the editor',
     'termlink.failed.badPath': 'Cannot open: the path is outside the project folder or the file does not exist',
@@ -4475,6 +4511,7 @@ const I18N_DICT = {
     'shortcuts.hub': 'Notification hub (what needs you)',
     'life.title': 'Life',
     'life.chip.title': 'Life - budget, bills, goals (Ctrl+Shift+N)',
+    'life.chip.title.mac': 'Life - budget, bills, goals (Cmd+Shift+N)',
     'life.confirm': 'Sure?',
     'life.save': 'Save',
     'life.cancel': 'Cancel',
@@ -4982,15 +5019,19 @@ const I18N_DICT = {
     'life.remind.soon': '{name} - {amount}, due {date}',
     'life.remind.overdue': '{name} - {amount}, overdue ({date})',
     'mc.chip.title': 'Mission Control - mail, calendar, telemetry, news (Ctrl+Shift+M)',
+    'mc.chip.title.mac': 'Mission Control - mail, calendar, telemetry, news (Cmd+Shift+M)',
     'mc.err.maybeCreated': 'No confirmation - the event may have been created. Check the calendar before retrying.',
     'mc.mail.modelNote': 'Senders and subjects are summarised by the model - check in Gmail when unsure.',
     'mc.cal.draftOpen': 'Add or cancel the open draft first.',
     'mc.panel.title': 'Mission Control',
     'mc.panel.toggle': 'toggle',
     'shortcuts.askTool': 'Ask for a tool or a plan for any use case (in Ctrl+B\'s filter field)',
+    'shortcuts.askTool.mac': 'Ask for a tool or a plan for any use case (in Cmd+B\'s filter field)',
     'shortcuts.mark': 'Keyboard text selection',
     'shortcuts.copySel': 'Copy the selection (when text is selected; otherwise interrupts the terminal process)',
+    'shortcuts.copySel.mac': 'Copy the selection (Ctrl+C always interrupts the terminal process)',
     'shortcuts.pasteShot': 'Paste a screenshot (Win+Shift+S) as a file path',
+    'shortcuts.pasteShot.mac': 'Paste a screenshot (Cmd+Shift+4) as a file path',
     'shortcuts.pageTerm': 'Page the terminal with the mouse wheel (works inside full-screen TUIs)',
     'shortcuts.close': 'Close the open overlay, or clear a search field',
     'shortcuts.activate': 'Activate the focused row, or toggle a panel header',
@@ -4998,6 +5039,7 @@ const I18N_DICT = {
     'shortcuts.skipBoot': 'Skip the boot animation',
     'shortcuts.anyKey': 'any key',
     'shortcuts.macNote': 'On macOS, Cmd replaces Ctrl.',
+    'shortcuts.macNote.mac': 'Cmd is used for HUD shortcuts; Ctrl+C still interrupts the terminal.',
     'ctx.waiting': 'Waiting for session transcript...',
     'ctx.copyPath.title': 'Copy this session transcript path (.jsonl)',
     'burn.collecting': 'Collecting samples...',
@@ -5060,6 +5102,7 @@ const I18N_DICT = {
     'palette.foot.send': 'send prompt',
     'palette.foot.close': 'close',
     'libraries.chip.title': 'Recommended libraries & tools (Ctrl+B)',
+    'libraries.chip.title.mac': 'Recommended libraries & tools (Cmd+B)',
     'libraries.input.ph': 'Filter libraries and tools... or /ask <question>',
     'libraries.input.aria': 'Filter libraries and tools',
     'libraries.close': 'Close',
@@ -5369,6 +5412,7 @@ const I18N_DICT = {
     'todo.original': 'Original note',
     'todo.save': 'Save',
     'todo.saveHint': 'Save (Ctrl+Enter)',
+    'todo.saveHint.mac': 'Save (Cmd+Enter)',
     'todo.cancel': 'Cancel',
     'todo.cancelHint': 'Cancel (Esc)',
     'todo.files': '{n} files',
@@ -5684,6 +5728,7 @@ const I18N_DICT = {
     'orch.retry': 'Retry',
     'orch.kill': 'Stop everything',
     'orch.kill.hint': 'Kill switch (Ctrl+Shift+K): no new workers, Esc to the running ones, worktrees kept.',
+    'orch.kill.hint.mac': 'Kill switch (Cmd+Shift+K): no new workers, Esc to the running ones, worktrees kept.',
     'orch.workers': 'workers: {model} · permissions: {perm}',
     'orch.paused': 'Usage limit - run paused until {time}, then the workers carry on by themselves.',
     'orch.free.paused': 'Free coding models limited - retrying at {time}',
@@ -6629,6 +6674,7 @@ const I18N_DICT = {
     'palette.hint.skillCopy': 'copy name',
     // --- notification hub: face chip + right drawer (hubicon.js, hubpanel.js) ---
     'hub.chip.title': 'Notification hub (Ctrl+Shift+H)',
+    'hub.chip.title.mac': 'Notification hub (Cmd+Shift+H)',
     'hub.chip.label': 'Notification hub',
     'hub.chip.count': 'Notification hub - {n} need you',
     'hub.title': 'Notification hub',
@@ -7079,10 +7125,20 @@ function interpolate(str, params) {
   return str.replace(/\{(\w+)\}/g, (m, key) => (key in params ? String(params[key]) : m));
 }
 
-/** Translates a key into the current language (fallback: PL -> the key itself). */
+/** True when running on macOS via the preload API. */
+function isMacHost() {
+  return Boolean(typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+}
+
+/** Translates a key into the current language (prefers `.mac` on macOS; fallback: PL -> the key itself). */
 function t(key, params) {
   const dict = I18N_DICT[currentLang] || I18N_DICT.pl;
-  const str = (key in dict ? dict[key] : I18N_DICT.pl[key]) ?? key;
+  const macKey = isMacHost() && !String(key).endsWith('.mac') ? `${key}.mac` : '';
+  const str =
+    (macKey && macKey in dict ? dict[macKey] : undefined)
+    ?? (macKey && macKey in I18N_DICT.pl ? I18N_DICT.pl[macKey] : undefined)
+    ?? (key in dict ? dict[key] : I18N_DICT.pl[key])
+    ?? key;
   return interpolate(str, params);
 }
 

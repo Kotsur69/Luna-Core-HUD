@@ -14,6 +14,8 @@ const {
   loadProviders,
   getProviderTemplate,
   normalizeProviderTemplate,
+  normalizeCliCommand,
+  providerCliBinary,
   allowedEnvKeys,
   buildProfileFromTemplate,
   isCcrTemplate,
@@ -500,4 +502,32 @@ test('the FreeLLMAPI templates point every CLI at the local gateway', () => {
   for (const id of ['freellm-claude', 'freellm-codex', 'freellm-gemini']) {
     assert.equal(buildProfileFromTemplate(getProviderTemplate(providers, id), { id: 'z', label: 'Z' }).reason, 'missing-api-key', id);
   }
+});
+
+// ---- macOS / Windows CLI command normalization -----------------------------
+
+test('normalizeCliCommand strips .exe/.cmd and Windows drive paths on darwin, preserves them on win32', () => {
+  assert.equal(normalizeCliCommand('claude.exe', { platform: 'darwin' }), 'claude');
+  assert.equal(normalizeCliCommand('codex.cmd --model o3', { platform: 'darwin' }), 'codex --model o3');
+  assert.equal(normalizeCliCommand('C:\\Users\\mati\\.local\\bin\\claude.exe --verbose', { platform: 'darwin' }), 'claude --verbose');
+  assert.equal(normalizeCliCommand('"C:\\Program Files\\Agy\\agy.exe" --mode plan', { platform: 'darwin' }), 'agy --mode plan');
+  assert.equal(normalizeCliCommand('/opt/homebrew/bin/claude --model opus', { platform: 'darwin' }), '/opt/homebrew/bin/claude --model opus');
+  assert.equal(normalizeCliCommand('claude', { platform: 'darwin' }), 'claude');
+
+  assert.equal(normalizeCliCommand('claude.exe', { platform: 'win32' }), 'claude.exe');
+  assert.equal(normalizeCliCommand('C:\\Users\\mati\\.local\\bin\\claude.exe', { platform: 'win32' }), 'C:\\Users\\mati\\.local\\bin\\claude.exe');
+});
+
+test('providerCliBinary and buildProfileFromTemplate produce extensionless CLI commands on darwin', () => {
+  const { providers } = loadProviders();
+  for (const tpl of providers) {
+    const macBin = providerCliBinary(tpl, { platform: 'darwin' });
+    assert.doesNotMatch(macBin, /\.exe$|C:\\/i, `${tpl.id}: ${macBin}`);
+    const winBin = providerCliBinary(tpl, { platform: 'win32' });
+    assert.ok(winBin.length > 0, tpl.id);
+  }
+  const synthetic = { ...getProviderTemplate(providers, 'codex-cli'), command: 'C:\\tools\\codex.cmd' };
+  const macRes = buildProfileFromTemplate(synthetic, { id: 'codex-mac', label: 'Codex' }, { platform: 'darwin' });
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.profile.command, 'codex');
 });

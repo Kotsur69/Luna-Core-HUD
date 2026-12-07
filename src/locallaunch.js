@@ -27,6 +27,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isWinPlatform } = require('./platform');
+const { buildShellCommand } = require('./launch');
 const { localEndpointFromProfile, pickLoadedModel } = require('./lmstudio');
 const { SHIM_TOKEN_HEADER, withoutHeader } = require('./sessionenv');
 
@@ -159,6 +161,9 @@ function buildLocalEnv({ profileEnv, inheritedEnv = {}, model, contextLength, sh
   return { ...tiers, ...context, ...timeout, ...shim };
 }
 
+// eslint-disable-next-line no-control-regex
+const UNSAFE_ARG_RE = /['`\r\n\x00-\x1f\x7f‘-‛]/;
+
 /**
  * Single-quotes one argument for the shell the command is typed into
  * (PowerShell on Windows, a POSIX shell elsewhere - both read '...' literally).
@@ -167,8 +172,30 @@ function buildLocalEnv({ profileEnv, inheritedEnv = {}, model, contextLength, sh
  * a constant list) - never for free-form user or model text.
  */
 function quoteArg(value) {
-  if (typeof value !== 'string' || !value || value.includes("'")) return null;
+  if (typeof value !== 'string' || !value || UNSAFE_ARG_RE.test(value)) return null;
   return `'${value}'`;
+}
+
+/**
+ * Formats a shell-runnable local launch command for the target platform:
+ * - Windows PowerShell: `$env:KEY='val'; claude --strict-mcp-config ...`
+ * - macOS / POSIX: `KEY='val' claude --strict-mcp-config ...` (or `export KEY='val' && ...`)
+ *
+ * @param {string} baseCommand
+ * @param {{envOverrides?:Record<string, string>, extraArgs?:string[]}} [prep]
+ * @param {{platform?:string, exportEnv?:boolean}} [opts]
+ * @returns {string|null}
+ */
+function buildLocalLaunchCommand(baseCommand, prep = {}, opts = {}) {
+  const cmd = typeof baseCommand === 'string' ? baseCommand.trim() : '';
+  if (!cmd) return null;
+  const extra = Array.isArray(prep && prep.extraArgs) ? prep.extraArgs.filter((a) => typeof a === 'string' && a) : [];
+  const fullCmd = extra.length ? `${cmd} ${extra.join(' ')}` : cmd;
+  return buildShellCommand(fullCmd, {
+    env: prep && prep.envOverrides ? prep.envOverrides : undefined,
+    exportEnv: Boolean(opts && opts.exportEnv === true),
+    platform: opts && opts.platform,
+  });
 }
 
 /**
@@ -196,9 +223,10 @@ function buildLocalArgs(localLaunch, { mcpConfigPath = null } = {}) {
  * config/ lives inside the asar, which an external `claude` cannot read).
  * @returns {string|null} absolute path, or null when it could not be written
  */
-function ensureEmptyMcpConfig(dir, fsImpl = fs) {
+function ensureEmptyMcpConfig(dir, fsImpl = fs, opts = {}) {
   try {
-    const file = path.join(dir, MCP_CONFIG_FILE);
+    const join = opts && opts.platform ? (isWinPlatform(opts) ? path.win32.join : path.posix.join) : path.join;
+    const file = join(dir, MCP_CONFIG_FILE);
     const wanted = JSON.stringify(EMPTY_MCP_CONFIG);
     let current = null;
     try {
@@ -338,6 +366,7 @@ module.exports = {
   resolveLocalLaunch,
   buildLocalEnv,
   buildLocalArgs,
+  buildLocalLaunchCommand,
   ensureEmptyMcpConfig,
   prepareLocalLaunch,
   launchWhenReady,

@@ -15,9 +15,69 @@
 import { userKeystroke } from './keysynth.js';
 import { mountFileLinks } from './termlinks.js';
 
+const DEFAULT_FONT_WIN = 'Cascadia Code, Consolas, "Courier New", monospace';
+const DEFAULT_FONT_MAC = 'SF Mono, Menlo, Monaco, "Courier New", monospace';
+
+const MARK_ARROWS = {
+  ArrowLeft: { dx: -1, dy: 0 },
+  ArrowRight: { dx: 1, dy: 0 },
+  ArrowUp: { dx: 0, dy: -1 },
+  ArrowDown: { dx: 0, dy: 1 },
+};
+
+/** True when running on macOS (or when an explicit platform string is 'darwin'). */
+export function isMacPlatform(platform) {
+  if (typeof platform === 'string' && platform) return platform === 'darwin';
+  return Boolean(typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+}
+
+/**
+ * Primary shortcut modifier for terminal chords:
+ * - macOS (`darwin`): Cmd without Ctrl (so Ctrl+C still interrupts the PTY)
+ * - Windows / Linux: Ctrl (or Meta)
+ */
+export function hasPrimaryModifier(event, platform) {
+  if (!event) return false;
+  return isMacPlatform(platform)
+    ? Boolean(event.metaKey && !event.ctrlKey)
+    : Boolean(event.ctrlKey || event.metaKey);
+}
+
+/** Keyboard mark-mode chord: Ctrl+Shift+Arrow on Windows, Cmd+Shift+Arrow on macOS. */
+export function isTerminalMarkChord(event, platform) {
+  return Boolean(
+    event
+    && hasPrimaryModifier(event, platform)
+    && event.shiftKey
+    && !event.altKey
+    && MARK_ARROWS[event.key]
+  );
+}
+
+/** Copy chord: Ctrl+C on Windows, Cmd+C on macOS (leaving Ctrl+C as SIGINT on macOS). */
+export function isTerminalCopyChord(event, platform) {
+  return Boolean(
+    event
+    && hasPrimaryModifier(event, platform)
+    && !event.altKey
+    && (event.key === 'c' || event.key === 'C')
+  );
+}
+
+/** Paste chord: Ctrl+V on Windows, Cmd+V on macOS. */
+export function isTerminalPasteChord(event, platform) {
+  return Boolean(
+    event
+    && hasPrimaryModifier(event, platform)
+    && !event.altKey
+    && !event.shiftKey
+    && (event.key === 'v' || event.key === 'V')
+  );
+}
+
 const TERM_OPTIONS = {
   cursorBlink: true,
-  fontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
+  fontFamily: isMacPlatform() ? DEFAULT_FONT_MAC : DEFAULT_FONT_WIN,
   fontSize: 14,
   scrollback: 5000,
   // Constructor-only (xterm.d.ts: "must be set before Terminal.open(), can't
@@ -387,18 +447,11 @@ export function ensureTerm(sessionId) {
     scrollIntoView(markFocus.y);
   };
 
-  const MARK_ARROWS = {
-    ArrowLeft: { dx: -1, dy: 0 },
-    ArrowRight: { dx: 1, dy: 0 },
-    ArrowUp: { dx: 0, dy: -1 },
-    ArrowDown: { dx: 0, dy: 1 },
-  };
-
   instance.attachCustomKeyEventHandler((event) => {
     if (event.type !== 'keydown') return true;
 
     const arrow = MARK_ARROWS[event.key];
-    if (event.ctrlKey && event.shiftKey && !event.altKey && arrow) {
+    if (isTerminalMarkChord(event)) {
       if (!markAnchor) {
         // Continue an existing mouse/Shift-drag selection if there is one,
         // rather than discarding it and starting over from the cursor.
@@ -423,7 +476,7 @@ export function ensureTerm(sessionId) {
       return false;
     }
 
-    const isCopyChord = (event.ctrlKey || event.metaKey) && !event.altKey && (event.key === 'c' || event.key === 'C');
+    const isCopyChord = isTerminalCopyChord(event);
     if (isCopyChord) {
       if (!instance.hasSelection()) return true;
       window.lunacore.copyClipboardEntry(instance.getSelection());
@@ -455,9 +508,7 @@ export function ensureTerm(sessionId) {
     // NOT Ctrl+Shift+V: Chromium maps that to paste-as-plain-text, which
     // strips the image outright (same probe: items=0). It reaches the pty as
     // text on its own and needs nothing from us.
-    const isPasteChord =
-      (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-      && (event.key === 'v' || event.key === 'V');
+    const isPasteChord = isTerminalPasteChord(event);
     if (isPasteChord) return false;
 
     // Any other real key drops the anchor, so the next Ctrl+Shift+Arrow

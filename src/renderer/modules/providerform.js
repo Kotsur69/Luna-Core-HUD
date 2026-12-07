@@ -306,6 +306,53 @@ function testResultMessage(result) {
   return { ok: false, key, params: {} };
 }
 
+/** True when running on macOS (or when `platform` is explicitly 'darwin'). */
+function isMacPlatform(platform) {
+  if (typeof platform === 'string' && platform) return platform === 'darwin';
+  return Boolean(typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+}
+
+/**
+ * Picks the i18n note key shown above a provider template's fields, adapting
+ * native CLI PATH guidance for macOS (`/opt/homebrew/bin`, `~/.local/bin`)
+ * versus Windows.
+ * @param {{wireVia?:string, autoModel?:boolean}|null} template
+ * @param {string} [platform]
+ * @returns {string|null}
+ */
+function platformNoteKey(template, platform) {
+  if (!template || typeof template !== 'object') return null;
+  if (template.wireVia === 'ccr') return 'providers.note.ccr';
+  if (template.wireVia === 'native') {
+    return isMacPlatform(platform) ? 'providers.note.native.mac' : 'providers.note.native';
+  }
+  if (template.autoModel) return 'providers.note.autoModel';
+  return null;
+}
+
+/**
+ * Platform-aware CLI executable example for hints/placeholders:
+ * - macOS (`darwin`): extensionless POSIX path (`/opt/homebrew/bin/<cli>` or `~/.local/bin/claude`), no `.exe` or `C:\`
+ * - Windows (`win32`): Windows binary name/path (`C:\Users\...\.local\bin\claude.exe` or `<cli>.cmd`)
+ * @param {{wireVia?:string, command?:string}|null} template
+ * @param {string} [platform]
+ * @returns {string}
+ */
+function platformCliExample(template, platform) {
+  const cli = template && template.wireVia === 'native' && typeof template.command === 'string' && template.command.trim()
+    ? template.command.trim()
+    : 'claude';
+  if (isMacPlatform(platform)) {
+    return cli === 'claude' ? '~/.local/bin/claude' : `/opt/homebrew/bin/${cli}`;
+  }
+  return cli === 'claude' ? 'C:\\Users\\...\\.local\\bin\\claude.exe' : `${cli}.cmd`;
+}
+
+/** Platform-aware section hint key for the AI providers settings block. */
+function platformProvidersHintKey(platform) {
+  return isMacPlatform(platform) ? 'providers.hint.mac' : 'providers.hint';
+}
+
 export {
   generatedProfiles,
   templateFields,
@@ -317,4 +364,8 @@ export {
   portFromBaseUrl,
   testResultMessage,
   TEST_RESULT_KEYS,
+  isMacPlatform,
+  platformNoteKey,
+  platformCliExample,
+  platformProvidersHintKey,
 };

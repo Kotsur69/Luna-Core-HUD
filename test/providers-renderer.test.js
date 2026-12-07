@@ -28,6 +28,9 @@ const {
   portFromBaseUrl,
   testResultMessage,
   TEST_RESULT_KEYS,
+  platformNoteKey,
+  platformCliExample,
+  platformProvidersHintKey,
 } = require('../src/renderer/modules/providerform.js');
 
 const ROOT = path.join(__dirname, '..');
@@ -581,4 +584,57 @@ test('buildAddPayload/buildEditPayload carry lunaSync for native templates only'
   assert.equal(edit.payload.lunaSync, false);
   const glm = buildAddPayload({ template: template('glm'), label: 'GLM', apiKey: 'k', lunaSync: true });
   assert.equal(glm.payload.lunaSync, undefined);
+});
+
+// ---- macOS / Windows platform-aware provider hints & i18n -------------------
+
+test('platformNoteKey, platformCliExample, and platformProvidersHintKey adapt cleanly for darwin vs win32', () => {
+  const codex = template('codex-cli');
+  const glm = template('glm');
+  const ollama = template('ollama');
+  const lm = template('lm-studio');
+
+  assert.equal(platformNoteKey(codex, 'darwin'), 'providers.note.native.mac');
+  assert.equal(platformNoteKey(codex, 'win32'), 'providers.note.native');
+  assert.equal(platformNoteKey(ollama, 'darwin'), 'providers.note.ccr');
+  assert.equal(platformNoteKey(lm, 'darwin'), 'providers.note.autoModel');
+  assert.equal(platformNoteKey(glm, 'darwin'), null);
+
+  assert.equal(platformProvidersHintKey('darwin'), 'providers.hint.mac');
+  assert.equal(platformProvidersHintKey('win32'), 'providers.hint');
+
+  const macClaude = platformCliExample(glm, 'darwin');
+  const macCodex = platformCliExample(codex, 'darwin');
+  assert.doesNotMatch(macClaude, /C:\\|\.exe/i);
+  assert.doesNotMatch(macCodex, /C:\\|\.exe/i);
+  assert.ok(macClaude.includes('/claude'));
+  assert.ok(macCodex.includes('/codex'));
+
+  assert.match(platformCliExample(glm, 'win32'), /claude\.exe$/);
+  assert.match(platformCliExample(codex, 'win32'), /codex\.cmd$/);
+});
+
+test('macOS platform-aware provider and UI i18n keys exist in pl (without diacritics) and en', () => {
+  const i18n = fs.readFileSync(path.join(ROOT, 'src/renderer/i18n.js'), 'utf8');
+  const enAt = i18n.indexOf('\n  en: {');
+  const pl = i18n.slice(0, enAt);
+  const en = i18n.slice(enAt);
+  const macKeys = [
+    'providers.hint.mac',
+    'providers.note.native.mac',
+    'accounts.usage.err.noClaude.mac',
+    'shotpaste.hint.mac',
+  ];
+  for (const key of macKeys) {
+    assert.ok(pl.includes(`'${key}':`), `missing pl translation: ${key}`);
+    assert.ok(en.includes(`'${key}':`), `missing en translation: ${key}`);
+  }
+  for (const line of pl.split('\n').filter((l) => macKeys.some((k) => l.includes(`'${k}':`)))) {
+    assert.doesNotMatch(line, /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/, `Polish diacritic found in ${line.trim()}`);
+  }
+  // Ensure the macOS entries do not mention Windows-only .exe or C:\ hints.
+  const macLines = [...pl.split('\n'), ...en.split('\n')].filter((l) => macKeys.some((k) => l.includes(`'${k}':`)));
+  for (const line of macLines) {
+    assert.doesNotMatch(line, /claude\.exe|C:\\\\|%TEMP%|Win\+Shift\+S/i, line.trim());
+  }
 });

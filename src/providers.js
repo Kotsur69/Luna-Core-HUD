@@ -26,8 +26,56 @@
 
 const fs = require('fs');
 const paths = require('./paths');
+const { isWinPlatform } = require('./platform');
 const { hasText, normalizeText } = require('./localized');
 const { normalizeLocalLaunch } = require('./locallaunch');
+
+const WIN_BIN_EXT_RE = /\.(exe|cmd|bat|ps1)$/i;
+const WIN_ABS_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+/**
+ * Normalizes a CLI command string for the target platform:
+ * - Windows (`win32`): returned trimmed and unchanged.
+ * - macOS / POSIX (`darwin`/`linux`): strips Windows drive paths (`C:\...`)
+ *   and launcher extensions (`.exe`, `.cmd`, `.bat`, `.ps1`) from the binary
+ *   token so profiles synced from Windows run cleanly on macOS, while keeping
+ *   POSIX paths (`/opt/homebrew/bin/claude`) and bare names untouched.
+ *
+ * @param {unknown} command
+ * @param {{platform?:string}|string} [opts]
+ * @returns {string}
+ */
+function normalizeCliCommand(command, opts = {}) {
+  if (typeof command !== 'string') return '';
+  const trimmed = command.trim();
+  if (!trimmed || isWinPlatform(opts)) return trimmed;
+
+  const m = /^(?:"([^"]+)"|'([^']+)'|(\S+))([\s\S]*)$/.exec(trimmed);
+  if (!m) return trimmed;
+  const rawBin = m[1] || m[2] || m[3] || '';
+  const rest = m[4] || '';
+  if (!WIN_ABS_PATH_RE.test(rawBin) && !WIN_BIN_EXT_RE.test(rawBin)) return trimmed;
+
+  const base = rawBin.split(/[\\/]/).pop() || '';
+  const cleanBin = base.replace(WIN_BIN_EXT_RE, '');
+  return cleanBin ? `${cleanBin}${rest}` : trimmed;
+}
+
+/**
+ * Resolves the CLI binary name for a provider template on the target platform
+ * (`claude` for direct/ccr templates, or the template's native CLI command).
+ * Never returns `.exe` or a Windows drive path on macOS/POSIX.
+ *
+ * @param {{command?:string}|null|undefined} template
+ * @param {{platform?:string}|string} [opts]
+ * @returns {string}
+ */
+function providerCliBinary(template, opts = {}) {
+  const raw = template && typeof template.command === 'string' && template.command.trim()
+    ? template.command
+    : 'claude';
+  return normalizeCliCommand(raw, opts);
+}
 
 const BASE_FILE = paths.bundled('providers.json');
 
@@ -163,7 +211,7 @@ function fillTemplate(str, vars) {
  *   extraEnv?:Object}} entry
  * @returns {{ok:true, profile:Object}|{ok:false, reason:string}}
  */
-function buildProfileFromTemplate(template, entry) {
+function buildProfileFromTemplate(template, entry, opts = {}) {
   if (!template || typeof template !== 'object' || !WIRE_VIA_VALUES.has(template.wireVia)) {
     return { ok: false, reason: 'invalid-template' };
   }
@@ -230,7 +278,7 @@ function buildProfileFromTemplate(template, entry) {
     profile: {
       id: e.id,
       label: normalizeText(e.label),
-      command: template.command || 'claude',
+      command: providerCliBinary(template, opts),
       args: [...(template.args || [])],
       env,
       autoModel: template.autoModel,
@@ -271,6 +319,8 @@ module.exports = {
   loadProviders,
   getProviderTemplate,
   normalizeProviderTemplate,
+  normalizeCliCommand,
+  providerCliBinary,
   allowedEnvKeys,
   buildProfileFromTemplate,
   isCcrTemplate,

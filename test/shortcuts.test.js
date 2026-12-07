@@ -24,7 +24,17 @@ const {
   SHORTCUT_GROUPS,
   FEATURED_SHORTCUT,
   flattenShortcuts,
+  formatShortcutToken,
+  formatChordsForPlatform,
+  descKeyForPlatform,
+  macNoteKeyForPlatform,
 } = require('../src/renderer/modules/shortcuts.js');
+const {
+  hasPrimaryModifier,
+  isTerminalMarkChord,
+  isTerminalCopyChord,
+  isTerminalPasteChord,
+} = require('../src/renderer/modules/terminals.js');
 
 const ROOT = path.join(__dirname, '..');
 const readRepoFile = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -42,6 +52,7 @@ function referencedI18nKeys() {
   const keys = new Set([
     'shortcuts.title',
     'shortcuts.macNote',
+    'shortcuts.macNote.mac',
     'shortcuts.featured.title',
     FEATURED_SHORTCUT.descKey,
     FEATURED_SHORTCUT.hintKey,
@@ -50,6 +61,7 @@ function referencedI18nKeys() {
     keys.add(group.titleKey);
     for (const row of group.rows) {
       keys.add(row.descKey);
+      if (row.macDescKey) keys.add(row.macDescKey);
       for (const alt of row.chords) {
         for (const token of alt) {
           if (token && typeof token === 'object') keys.add(token.t);
@@ -125,5 +137,52 @@ test('drift guard: each source marker still exists in its file', () => {
       cache.get(file).includes(marker),
       `${row.descKey}: "${marker}" no longer found in ${file} - update modules/shortcuts.js`
     );
+  }
+});
+
+test('shortcuts format Ctrl as Cmd on darwin and keep Ctrl on win32', () => {
+  assert.equal(formatShortcutToken('Ctrl', 'darwin'), 'Cmd');
+  assert.equal(formatShortcutToken('Ctrl', 'win32'), 'Ctrl');
+  assert.equal(formatShortcutToken('Alt', 'darwin'), 'Alt');
+  assert.deepEqual(formatChordsForPlatform(FEATURED_SHORTCUT.chords, 'darwin'), [['Cmd', 'Shift', 'K']]);
+  assert.deepEqual(formatChordsForPlatform(FEATURED_SHORTCUT.chords, 'win32'), [['Ctrl', 'Shift', 'K']]);
+  assert.equal(macNoteKeyForPlatform('darwin'), 'shortcuts.macNote.mac');
+  assert.equal(macNoteKeyForPlatform('win32'), 'shortcuts.macNote');
+
+  const pasteRow = flattenShortcuts().find((r) => r.descKey === 'shortcuts.pasteShot');
+  assert.equal(descKeyForPlatform(pasteRow, 'darwin'), 'shortcuts.pasteShot.mac');
+  assert.equal(descKeyForPlatform(pasteRow, 'win32'), 'shortcuts.pasteShot');
+});
+
+test('terminal chords use Cmd on darwin (preserving Ctrl+C SIGINT) and Ctrl on win32', () => {
+  const cmdC = { key: 'c', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+  const ctrlC = { key: 'c', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+  const cmdV = { key: 'v', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+  const ctrlV = { key: 'v', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+  const cmdShiftLeft = { key: 'ArrowLeft', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+  const ctrlShiftLeft = { key: 'ArrowLeft', metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
+
+  // macOS: Cmd drives copy/paste/mark; Ctrl+C stays free for SIGINT.
+  assert.equal(hasPrimaryModifier(cmdC, 'darwin'), true);
+  assert.equal(hasPrimaryModifier(ctrlC, 'darwin'), false);
+  assert.equal(isTerminalCopyChord(cmdC, 'darwin'), true);
+  assert.equal(isTerminalCopyChord(ctrlC, 'darwin'), false);
+  assert.equal(isTerminalPasteChord(cmdV, 'darwin'), true);
+  assert.equal(isTerminalPasteChord(ctrlV, 'darwin'), false);
+  assert.equal(isTerminalMarkChord(cmdShiftLeft, 'darwin'), true);
+  assert.equal(isTerminalMarkChord(ctrlShiftLeft, 'darwin'), false);
+
+  // Windows: Ctrl continues to drive copy/paste/mark.
+  assert.equal(hasPrimaryModifier(ctrlC, 'win32'), true);
+  assert.equal(isTerminalCopyChord(ctrlC, 'win32'), true);
+  assert.equal(isTerminalPasteChord(ctrlV, 'win32'), true);
+  assert.equal(isTerminalMarkChord(ctrlShiftLeft, 'win32'), true);
+});
+
+test('Polish macOS shortcut translations carry no Polish diacritics', () => {
+  const macLines = I18N_PL.split('\n').filter((l) => l.includes(".mac':"));
+  assert.ok(macLines.length >= 10, 'expected macOS i18n keys in pl block');
+  for (const line of macLines) {
+    assert.doesNotMatch(line, /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/, line.trim());
   }
 });
