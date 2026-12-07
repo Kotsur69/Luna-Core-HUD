@@ -16,7 +16,18 @@
 //      folder (or, failing an exact match, in a folder containing it) - agy's
 //      brain/ folder is shared by every workspace - and is not a subagent's
 //      conversation (its row names a parent_conversation_id): a subagent works
-//      in its parent's folder, and picking it would show only its few calls;
+//      in its parent's folder, and picking it would show only its few calls.
+//      A conversation agy recorded with no folder at all (headless workers in
+//      a git worktree on macOS) is taken only once its own transcript names
+//      this tab's folder (src/agyfolderevidence.js), and names no other agy
+//      tab still waiting for its conversation better: as a working directory
+//      rather than through files under it, then earlier, then a deeper
+//      folder. A worker names its own folder first (its `pwd`, its first
+//      read), so a tab in a parent folder or in the main checkout does not
+//      take it. A tab waiting longer than GHOST_WAIT_MS without a
+//      conversation is no rival. Known limit: a worker whose very first
+//      path is a parent folder's (`cd /repo` before anything of its own)
+//      goes to a waiting tab there. One recorded in another folder never is;
 //   4. never one another agy tab has already claimed; newest wins.
 // The pick is permanent. Known limit: a new conversation started inside the
 // same agy process (its /clear) is not followed.
@@ -69,6 +80,7 @@ const {
 } = require('./agytranscript');
 const { AgyTail } = require('./agytail');
 const { sumAgyByModel, maxAgyByModel } = require('./agytokens');
+const { MAX_EVIDENCE_BYTES, foldText, firstMention, namedBetter, readTranscriptHead } = require('./agyfolderevidence');
 
 /** agy CLI's app data folder (the IDE and Antigravity 2.0 use sibling folders). */
 const AGY_APP_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
@@ -103,6 +115,11 @@ const MAX_RETIRED_CHILDREN = 256;
  * it come back, is counted again from the start.
  */
 const MAX_RETIRED_USAGE = 4096;
+/**
+ * A waiting tab that has found no conversation for this long runs no agy
+ * (agy writes its first step within seconds): it no longer competes for one.
+ */
+const GHOST_WAIT_MS = 10 * 60 * 1000;
 /** Subagent conversations named anywhere, so no tab picks one as its own. */
 const MAX_KNOWN_SUBAGENTS = 1024;
 
@@ -112,6 +129,8 @@ const ROWS_SQL_NO_PARENT = 'select conversation_id, workspace_uris from conversa
 
 /** Conversations claimed by live agy watchers, one owner each (cf. claimedTranscripts). */
 const claimedAgyConversations = new Set();
+/** Live agy watchers, so a transcript naming several tabs' folders goes to the right one. */
+const liveAgyWatchers = new Set();
 /**
  * Conversations some watcher learned are subagents (a result named them, or
  * the database linked them to a parent), oldest first. Shared because a
@@ -284,6 +303,10 @@ class AgyTranscriptWatcher {
     /** Until when the summaries database is asked for children (after an agent call). */
     this.childScanUntil = 0;
     this.lastChildScan = 0;
+    /** conversation id -> {size, truncated, folded, mine, rivals} of its transcript head, searched for this tab's folder. */
+    this.folderSearched = new Map();
+    /** The tab's folder and its real path, once resolved (null until then). */
+    this.ownFolders = null;
     this.warnOnce = this.warnOnce.bind(this);
   }
 
@@ -314,6 +337,7 @@ class AgyTranscriptWatcher {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    liveAgyWatchers.delete(this);
     if (this.pinned) claimedAgyConversations.delete(this.pinned.key);
     for (const child of this.children.values()) claimedAgyConversations.delete(child.key);
     this.children.clear();
@@ -326,6 +350,7 @@ class AgyTranscriptWatcher {
   }
 
   snapshotBaseline() {
+    liveAgyWatchers.add(this);
     this.startedAt = this.now();
     this.baseline = new Map();
     // Snapshot conversations owned right now so a dying replaced tab releasing its
@@ -381,6 +406,7 @@ class AgyTranscriptWatcher {
     const key = this.keyOf(transcript.id);
     claimedAgyConversations.add(key);
     this.pinned = { id: transcript.id, key, full: transcript.full };
+    this.folderSearched.clear();
     this.main = this.tailFor(transcript, { historyUntil: resumed ? size : 0, idPrefix: 'agy:' });
     return transcript.full;
   }
@@ -431,9 +457,89 @@ class AgyTranscriptWatcher {
     if (exact.length > 0) return exact;
     const containing = own.filter((t) => matchOf(t) === 'contains');
     if (containing.length > 0) return containing;
+    // No folder recorded (an empty row, or no row yet): the transcript decides.
+    const unrecorded = own.filter((t) => !(ws.byId.get(t.id) || []).length);
+    this.forgetSearchedExcept(unrecorded);
+    const mine = unrecorded
+      .map((t) => ({ t, entry: this.searchFolder(t) }))
+      .filter((x) => x.entry.mine && this.isBestNamedTab(x.t, x.entry));
+    if (mine.length > 0) {
+      const asWorkingDir = mine.filter((x) => x.entry.mine.evidence === 'exact');
+      return (asWorkingDir.length > 0 ? asWorkingDir : mine).map((x) => x.t);
+    }
     // A conversation with no row yet is skipped now and picked up next tick.
     this.warnOnce('no-match', `${pool.length} active agy conversation(s), none recorded for ${this.cwd} yet; checking again`);
     return [];
+  }
+
+  /** The tab's folder and, when it differs, its real path (a symlinked or /var -> /private/var cwd). */
+  folders() {
+    if (this.ownFolders) return this.ownFolders;
+    let real = this.cwd;
+    try {
+      real = fs.realpathSync.native(this.cwd);
+    } catch (err) {
+      this.warnOnce(`realpath:${errText(err)}`, `cannot resolve ${this.cwd}: ${errText(err)}; matching its path as given`);
+    }
+    this.ownFolders = real === this.cwd ? [this.cwd] : [this.cwd, real];
+    return this.ownFolders;
+  }
+
+  /**
+   * How a conversation's transcript names this tab's folder, with its folded
+   * head kept for the rivals check. A transcript already searched is read
+   * again only once it grew, and never past MAX_EVIDENCE_BYTES: a worker
+   * names its folder in its first steps.
+   * @param {{id:string, full:string, size:number}} transcript
+   * @returns {{size:number, truncated:boolean, folded:string,
+   *   mine:{evidence:'exact'|'inside', at:number}|null, rivals:Map<string, object|null>}}
+   */
+  searchFolder(transcript) {
+    const cached = this.folderSearched.get(transcript.id);
+    if (cached && (cached.size >= MAX_EVIDENCE_BYTES || transcript.size <= cached.size)) return cached;
+    let head;
+    try {
+      head = readTranscriptHead(transcript.full);
+    } catch (err) {
+      this.warnOnce(`evidence:${transcript.id}:${errText(err)}`, `cannot read ${transcript.full} to check its folder: ${errText(err)}; trying again`);
+      return { size: 0, truncated: false, folded: '', mine: null, rivals: new Map() };
+    }
+    const truncated = head.size > MAX_EVIDENCE_BYTES;
+    const folded = foldText(head.text);
+    const mine = firstMention(folded, this.folders(), { truncated });
+    // The folded head is kept only where rivals are checked against it, every tick.
+    const entry = { size: Math.min(head.size, MAX_EVIDENCE_BYTES), truncated, folded: mine ? folded : '', mine, rivals: new Map() };
+    this.folderSearched.set(transcript.id, entry);
+    return entry;
+  }
+
+  /** Drops what was searched of conversations no longer in question (claimed, recorded, gone). */
+  forgetSearchedExcept(transcripts) {
+    const keep = new Set(transcripts.map((t) => t.id));
+    for (const id of this.folderSearched.keys()) if (!keep.has(id)) this.folderSearched.delete(id);
+  }
+
+  /**
+   * Whether no other agy tab still waiting for its conversation is named
+   * better by this transcript (see the header, step 3). Tabs on the very
+   * same folder tie, and the claim decides, as with agy's own rows.
+   * @param {{id:string, mtimeMs:number}} transcript
+   * @param {{truncated:boolean, folded:string, mine:{evidence:string, at:number}, rivals:Map}} entry
+   */
+  isBestNamedTab(transcript, entry) {
+    const mine = { ...entry.mine, depth: pathKey(this.cwd).length };
+    const key = this.keyOf(transcript.id);
+    for (const other of liveAgyWatchers) {
+      if (other === this || other.pinned || other.conversationId || !other.cwd) continue;
+      if (this.now() - other.startedAt > GHOST_WAIT_MS || other.claimedAtStart.has(key)) continue;
+      // It existed when that tab started and has not grown since: that tab never takes it (pickFile).
+      if (other.baseline.has(transcript.id) && transcript.mtimeMs <= other.baseline.get(transcript.id)) continue;
+      const otherKey = pathKey(other.cwd);
+      if (!entry.rivals.has(otherKey)) entry.rivals.set(otherKey, firstMention(entry.folded, other.folders(), { truncated: entry.truncated }));
+      const theirs = entry.rivals.get(otherKey);
+      if (theirs && namedBetter({ ...theirs, depth: otherKey.length }, mine)) return false;
+    }
+    return true;
   }
 
   tick() {

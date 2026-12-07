@@ -388,7 +388,8 @@ function writeSummaries(root, workspaces) {
   const db = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
   db.exec('create table conversation_summaries (conversation_id text primary key, workspace_uris text not null)');
   const insert = db.prepare('insert into conversation_summaries values (?, ?)');
-  for (const [id, folder] of Object.entries(workspaces)) insert.run(id, JSON.stringify([pathToFileURL(folder).href]));
+  // A null folder is a row agy wrote with no workspace (seen on macOS for headless workers).
+  for (const [id, folder] of Object.entries(workspaces)) insert.run(id, JSON.stringify(folder ? [pathToFileURL(folder).href] : []));
   db.close();
 }
 
@@ -598,6 +599,212 @@ test('watcher: a broken summaries database is not retried forever: it matches by
   assert.equal(watcher.pinned.full, file);
   assert.equal(out.logs.length, 1);
   assert.match(out.logs[0], /unreadable \(file is not a database\); matching agy conversations to this tab by time only/);
+  watcher.stop();
+});
+
+/** A worker's first steps as agy logs them: its `pwd` output names the folder it runs in. */
+function pwdLines(folder) {
+  return [
+    JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Your task brief is in the file `.luna-brief/x.md`' }),
+    JSON.stringify({ step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: `Command exited with code 0.\n\nCommand output:\n${folder}\r\n` }),
+    '',
+  ].join('\n');
+}
+
+test('watcher: with no workspace recorded, two workers each pick the conversation that names their folder', () => {
+  const wtA = makeTabDir();
+  const wtB = makeTabDir();
+  const root = makeAppData({ [ID_A]: null, [ID_B]: null });
+  const one = makeWatcher(root, wtA);
+  const two = makeWatcher(root, wtB);
+  const fileB = writeTranscript(root, ID_B, pwdLines(wtB) + FIXTURE);
+  const fileA = writeTranscript(root, ID_A, pwdLines(wtA) + FIXTURE);
+  // B is the newer file: by time alone tab one would take it.
+  const now = Date.now() / 1000;
+  fs.utimesSync(fileA, now - 30, now - 30);
+  fs.utimesSync(fileB, now, now);
+  one.watcher.safeTick();
+  two.watcher.safeTick();
+  assert.equal(one.watcher.pinned && one.watcher.pinned.full, fileA);
+  assert.equal(two.watcher.pinned && two.watcher.pinned.full, fileB);
+  one.watcher.stop();
+  two.watcher.stop();
+});
+
+test('watcher: with no workspace recorded, a conversation is picked once its transcript names the folder', () => {
+  const tabDir = makeTabDir();
+  const root = makeAppData({ [ID_A]: null });
+  const turnsEnded = [];
+  const { watcher, out } = makeWatcher(root, tabDir, { onTurnEnd: (t) => turnsEnded.push(t) });
+  const file = writeTranscript(root, ID_A, `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Task' })}\n`);
+  watcher.safeTick();
+  watcher.safeTick();
+  assert.equal(watcher.pinned, null, 'nothing names the folder yet');
+  assert.equal(out.logs.length, 1);
+  assert.match(out.logs[0], /none recorded for/);
+  fs.appendFileSync(file, pwdLines(tabDir));
+  fs.appendFileSync(file, `${agyTurnEndLine('Done.\nLUNA_DONE mac-build-target')}\n`);
+  watcher.safeTick();
+  assert.equal(watcher.pinned && watcher.pinned.full, file);
+  assert.equal(turnsEnded.length, 1, 'the worker\'s LUNA_DONE reaches God Mode');
+  assert.deepEqual(markerFrom(turnsEnded[0].text, 'mac-build-target'), { kind: 'done' });
+  watcher.stop();
+});
+
+test('watcher: a tab in a parent folder does not take a worker\'s conversation that reads files under it', () => {
+  const repo = makeTabDir();
+  const wt = path.join(repo, '.worktrees', 'pkg-a');
+  fs.mkdirSync(wt, { recursive: true });
+  const root = makeAppData({ [ID_A]: null });
+  // The repo tab starts first and is still waiting for its own conversation.
+  const repoTab = makeWatcher(root, repo);
+  const workerTab = makeWatcher(root, wt);
+  writeTranscript(root, ID_A, [
+    JSON.stringify({ step_index: 0, type: 'GENERIC', content: `read ${path.join(repo, 'src', 'main.js')}` }),
+    '',
+  ].join('\n') + pwdLines(wt) + FIXTURE);
+  repoTab.watcher.safeTick();
+  workerTab.watcher.safeTick();
+  assert.equal(repoTab.watcher.pinned, null, 'a file under the repo is not the repo tab\'s own conversation');
+  assert.ok(workerTab.watcher.pinned, 'the worker tab takes it');
+  repoTab.watcher.stop();
+  workerTab.watcher.stop();
+});
+
+test('watcher: with only files under its folder named, a tab takes the conversation when no other waiting tab is named', () => {
+  const tabDir = makeTabDir();
+  const root = makeAppData({ [ID_A]: null });
+  const { watcher } = makeWatcher(root, tabDir);
+  const file = writeTranscript(root, ID_A, `${JSON.stringify({ type: 'GENERIC', content: `edited ${path.join(tabDir, 'a.js')}` })}\n`);
+  watcher.safeTick();
+  assert.equal(watcher.pinned && watcher.pinned.full, file);
+  watcher.stop();
+});
+
+test('watcher: a tab in an unrelated parent folder waits while another waiting tab is named', () => {
+  const home = makeTabDir();
+  const wt = path.join(home, 'repos', 'wt-a');
+  fs.mkdirSync(wt, { recursive: true });
+  const root = makeAppData({ [ID_A]: null });
+  const homeTab = makeWatcher(root, home);
+  const workerTab = makeWatcher(root, wt);
+  // No pwd: the worker names only files under its folder (and so under home).
+  writeTranscript(root, ID_A, `${JSON.stringify({ type: 'GENERIC', content: `edited ${path.join(wt, 'a.js')}` })}\n`);
+  homeTab.watcher.safeTick();
+  assert.equal(homeTab.watcher.pinned, null);
+  workerTab.watcher.safeTick();
+  assert.ok(workerTab.watcher.pinned);
+  homeTab.watcher.stop();
+  workerTab.watcher.stop();
+});
+
+test('watcher: a parent-folder tab named as a path end later in the transcript does not take the worker', () => {
+  const repo = makeTabDir();
+  const wt = path.join(repo, '.worktrees', 'pkg-a');
+  fs.mkdirSync(wt, { recursive: true });
+  const root = makeAppData({ [ID_A]: null });
+  const repoTab = makeWatcher(root, repo);
+  const workerTab = makeWatcher(root, wt);
+  writeTranscript(root, ID_A, pwdLines(wt) + `${JSON.stringify({ type: 'GENERIC', content: `ran git -C ${repo} status` })}\n`);
+  repoTab.watcher.safeTick();
+  workerTab.watcher.safeTick();
+  assert.equal(repoTab.watcher.pinned, null);
+  assert.ok(workerTab.watcher.pinned);
+  repoTab.watcher.stop();
+  workerTab.watcher.stop();
+});
+
+test('watcher: two unrelated waiting tabs named by one transcript: the folder named first takes it, no deadlock', () => {
+  const repo = makeTabDir();
+  const wt = makeTabDir();
+  const root = makeAppData({ [ID_A]: null });
+  const repoTab = makeWatcher(root, repo);
+  const workerTab = makeWatcher(root, wt);
+  writeTranscript(root, ID_A, [
+    JSON.stringify({ type: 'GENERIC', content: `edited ${path.join(wt, 'a.js')}` }),
+    JSON.stringify({ type: 'GENERIC', content: `read ${path.join(repo, 'b.js')}` }),
+    '',
+  ].join('\n'));
+  repoTab.watcher.safeTick();
+  workerTab.watcher.safeTick();
+  assert.equal(repoTab.watcher.pinned, null);
+  assert.ok(workerTab.watcher.pinned);
+  repoTab.watcher.stop();
+  workerTab.watcher.stop();
+});
+
+test('watcher: two waiting tabs on one folder: one of them takes the conversation, no deadlock', () => {
+  const tabDir = makeTabDir();
+  const root = makeAppData({ [ID_A]: null });
+  const one = makeWatcher(root, tabDir);
+  const two = makeWatcher(root, tabDir);
+  writeTranscript(root, ID_A, `${JSON.stringify({ type: 'GENERIC', content: `edited ${path.join(tabDir, 'a.js')}` })}\n`);
+  one.watcher.safeTick();
+  two.watcher.safeTick();
+  assert.equal([one.watcher.pinned, two.watcher.pinned].filter(Boolean).length, 1);
+  one.watcher.stop();
+  two.watcher.stop();
+});
+
+test('watcher: a tab that has waited long with no agy of its own no longer holds back another tab', () => {
+  const ghostDir = makeTabDir();
+  const wt = path.join(ghostDir, 'pkg');
+  fs.mkdirSync(wt);
+  const root = makeAppData({ [ID_A]: null });
+  let clock = Date.now();
+  const now = () => clock;
+  // The ghost sits in a parent folder named first and exactly; it never starts agy.
+  const ghost = makeWatcher(root, ghostDir, { now });
+  clock += 11 * 60 * 1000;
+  const parentRepoTab = makeWatcher(root, path.dirname(ghostDir), { now });
+  writeTranscript(root, ID_A, [
+    JSON.stringify({ type: 'GENERIC', content: `cd ${ghostDir}\n` }),
+    JSON.stringify({ type: 'GENERIC', content: `edited ${path.join(wt, 'a.js')}` }),
+    '',
+  ].join('\n'));
+  parentRepoTab.watcher.safeTick();
+  assert.ok(parentRepoTab.watcher.pinned, 'the long-idle tab is no competitor');
+  ghost.watcher.stop();
+  parentRepoTab.watcher.stop();
+});
+
+test('watcher: a tab that cannot take a conversation (it predates the tab, unchanged) does not hold it back', () => {
+  const wt = makeTabDir();
+  const sub = path.join(wt, 'sub');
+  fs.mkdirSync(sub);
+  const root = makeAppData({ [ID_A]: null });
+  const workerTab = makeWatcher(root, wt);
+  // Named as a working directory, the deeper tab would win - if it could take the conversation at all.
+  const file = writeTranscript(root, ID_A, `${JSON.stringify({ type: 'GENERIC', content: `cwd ${sub}\n` })}\n`);
+  const old = Date.now() / 1000 - 60;
+  fs.utimesSync(file, old, old);
+  // Opened after the conversation existed: for it, an unchanged conversation is someone else's.
+  const lateTab = makeWatcher(root, sub);
+  lateTab.watcher.safeTick();
+  assert.equal(lateTab.watcher.pinned, null);
+  workerTab.watcher.safeTick();
+  assert.ok(workerTab.watcher.pinned, 'the late tab is no rival');
+  lateTab.watcher.stop();
+  workerTab.watcher.stop();
+});
+
+test('watcher: a sibling folder named in the transcript is not the tab\'s folder', () => {
+  const tabDir = makeTabDir();
+  const root = makeAppData({ [ID_A]: null });
+  const { watcher } = makeWatcher(root, tabDir);
+  writeTranscript(root, ID_A, pwdLines(`${tabDir}-2`) + FIXTURE);
+  watcher.safeTick();
+  assert.equal(watcher.pinned, null);
+  watcher.stop();
+});
+
+test('watcher: a conversation agy recorded in another folder is never taken, whatever its transcript says', () => {
+  const tabDir = makeTabDir();
+  const root = makeAppData({ [ID_A]: path.join(tabDir, '..', 'elsewhere') });
+  const { watcher } = makeWatcher(root, tabDir);
+  writeTranscript(root, ID_A, pwdLines(tabDir) + FIXTURE);
+  watcher.safeTick();
+  assert.equal(watcher.pinned, null);
   watcher.stop();
 });
 
