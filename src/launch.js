@@ -17,6 +17,7 @@
 'use strict';
 
 const path = require('path');
+const { isWinPlatform } = require('./platform');
 const { isEffort } = require('./efforts');
 const { isAgyModel, agyModelIdOf } = require('./workerModels');
 const { relativeBriefPath } = require('./workerBrief');
@@ -81,8 +82,8 @@ const AGY_RESUME_MESSAGE = 'LunaCore restarted this session. Continue exactly wh
 const isWinPath = (p) => typeof p === 'string' && (/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\'));
 /** Basename across both POSIX and Windows separators, independent of host OS. */
 const crossBasename = (p) => String(p || '').split(/[\\/]/).pop() || '';
-/** Dirname that handles Windows paths even when running on macOS/Linux. */
-const crossDirname = (p) => (isWinPath(p) ? path.win32.dirname(p) : path.dirname(p));
+/** Dirname that handles Windows and POSIX paths independent of host OS. */
+const crossDirname = (p) => (isWinPath(p) ? path.win32.dirname(p) : path.posix.dirname(p));
 
 /**
  * Appends `--session-id <uuid>` to a start command when it is safe to do so.
@@ -369,7 +370,7 @@ const PATH_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 /** An absolute path that fits a single-quoted shell argument (no quotes, no control characters), or null. */
 const quotablePath = (p) =>
-  (typeof p === 'string' && p && (path.isAbsolute(p) || isWinPath(p)) && !UNSAFE_QUOTE_RE.test(p) && !PATH_CONTROL_RE.test(p) ? `'${p}'` : null);
+  (typeof p === 'string' && p && (path.posix.isAbsolute(p) || isWinPath(p)) && !UNSAFE_QUOTE_RE.test(p) && !PATH_CONTROL_RE.test(p) ? `'${p}'` : null);
 
 /**
  * The tool kit's flags of a Luna's Work worker task (src/lunasworkToolkitLaunch.js):
@@ -506,15 +507,115 @@ const WIN_EXTS = ['.exe', '.cmd', '.bat', '.ps1', ''];
  * @param {(p: string) => boolean} exists
  * @returns {string|null} full path to the executable, or null when absent
  */
+// ---- Cross-platform shell command builders (PowerShell on win32, POSIX on darwin) ----
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SAFE_BARE_ARG_RE = /^[A-Za-z0-9._:/=@+-]+$/;
+const PS_TYPO_QUOTE_RE = /[‘-‛]/;
+
+/**
+ * Single-quotes a shell argument for the target platform:
+ * - POSIX (darwin/linux): escapes embedded `'` as `'\''`.
+ * - Windows PowerShell (win32): escapes embedded `'` as `''` and rejects
+ *   typographic quotes that PowerShell also parses as `'`.
+ * Returns null for non-strings or strings containing control characters.
+ *
+ * @param {string} value
+ * @param {{platform?:string}|string} [opts]
+ * @returns {string|null}
+ */
+function shellQuote(value, opts = {}) {
+  if (typeof value !== 'string' || PATH_CONTROL_RE.test(value)) return null;
+  if (isWinPlatform(opts)) {
+    if (PS_TYPO_QUOTE_RE.test(value)) return null;
+    return `'${value.replace(/'/g, "''")}'`;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Formats environment variable assignments for the target shell:
+ * - PowerShell (win32): `["$env:KEY='val'", ...]`
+ * - POSIX (darwin/linux): `["KEY='val'", ...]` (inline) or `["export KEY='val'", ...]` (`exportEnv: true`)
+ * Invalid variable names and unquotable values are skipped safely.
+ *
+ * @param {Record<string, string>|null|undefined} env
+ * @param {{platform?:string, exportEnv?:boolean}} [opts]
+ * @returns {string[]}
+ */
+function formatEnvAssignments(env, opts = {}) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return [];
+  const win = isWinPlatform(opts);
+  const useExport = Boolean(opts && opts.exportEnv === true);
+  const out = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (!ENV_NAME_RE.test(key) || typeof value !== 'string') continue;
+    const quoted = shellQuote(value, opts);
+    if (quoted === null) continue;
+    if (win) out.push(`$env:${key}=${quoted}`);
+    else out.push(useExport ? `export ${key}=${quoted}` : `${key}=${quoted}`);
+  }
+  return out;
+}
+
+/**
+ * Joins multiple shell commands for the target platform:
+ * - PowerShell 5.1 (win32): `; ` (no `&&`)
+ * - POSIX (darwin/linux): ` && `
+ *
+ * @param {string[]} commands
+ * @param {{platform?:string}|string} [opts]
+ * @returns {string}
+ */
+function joinShellCommands(commands, opts = {}) {
+  const parts = (Array.isArray(commands) ? commands : [])
+    .map((c) => (typeof c === 'string' ? c.trim() : ''))
+    .filter(Boolean);
+  return parts.join(isWinPlatform(opts) ? '; ' : ' && ');
+}
+
+/**
+ * Builds a shell command line with optional arguments and environment variables
+ * for either PowerShell (win32) or POSIX sh/zsh/bash (darwin/linux).
+ * Returns null if `command` is empty or any argument cannot be quoted safely.
+ *
+ * @param {string} command
+ * @param {{args?:string[], env?:Record<string, string>, exportEnv?:boolean, platform?:string}} [opts]
+ * @returns {string|null}
+ */
+function buildShellCommand(command, opts = {}) {
+  const cmd = typeof command === 'string' ? command.trim() : '';
+  if (!cmd || PATH_CONTROL_RE.test(cmd)) return null;
+  const win = isWinPlatform(opts);
+  const formattedArgs = [];
+  for (const arg of Array.isArray(opts.args) ? opts.args : []) {
+    if (typeof arg !== 'string' || PATH_CONTROL_RE.test(arg)) return null;
+    if (SAFE_BARE_ARG_RE.test(arg)) {
+      formattedArgs.push(arg);
+    } else {
+      const quoted = shellQuote(arg, opts);
+      if (quoted === null) return null;
+      formattedArgs.push(quoted);
+    }
+  }
+  const cmdLine = formattedArgs.length ? `${cmd} ${formattedArgs.join(' ')}` : cmd;
+  const envAssigns = formatEnvAssignments(opts.env, opts);
+  if (!envAssigns.length) return cmdLine;
+  if (win) return joinShellCommands([...envAssigns, cmdLine], opts);
+  if (opts.exportEnv === true) return joinShellCommands([...envAssigns, cmdLine], opts);
+  return `${envAssigns.join(' ')} ${cmdLine}`;
+}
+
 function findExecutable(name, pathEnv, isWindows, exists) {
   if (!name) return null;
-  const sep = isWindows ? ';' : ':';
-  const exts = isWindows ? WIN_EXTS : [''];
+  const win = typeof isWindows === 'boolean' ? isWindows : isWinPlatform(isWindows);
+  const sep = win ? ';' : ':';
+  const exts = win ? WIN_EXTS : [''];
   // Join with the TARGET platform's rules, not the host's. path.join alone would
   // hand back backslashes while isWindows said false, so the flag and the
   // separator could disagree - harmless while we only ship Windows, and a
   // silent wrong answer the moment anyone runs this anywhere else.
-  const join = isWindows ? path.win32.join : path.posix.join;
+  const join = win ? path.win32.join : path.posix.join;
   for (const raw of String(pathEnv || '').split(sep)) {
     const dir = raw.trim().replace(/^["']|["']$/g, '');
     if (!dir) continue;
@@ -549,4 +650,8 @@ module.exports = {
   SESSION_ID_DECIDED,
   findExecutable,
   WIN_EXTS,
+  shellQuote,
+  formatEnvAssignments,
+  joinShellCommands,
+  buildShellCommand,
 };

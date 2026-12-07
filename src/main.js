@@ -24,6 +24,12 @@ const os = require('os');
 const fs = require('fs');
 const { randomUUID } = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
+const platform = require('./platform');
+const { hydrateProcessPath, defaultShellArgs } = require('./shellPath');
+
+// Hydrate PATH from the user's macOS login shell once at startup so GUI-launched
+// Electron finds CLIs installed via Homebrew or ~/.local/bin (no-op on Windows).
+hydrateProcessPath();
 // @lydell/node-pty: a maintained fork of node-pty with prebuilds (N-API),
 // works without compiling node-gyp / Visual Studio. API-compatible with node-pty.
 const pty = require('@lydell/node-pty');
@@ -392,10 +398,9 @@ const IS_WINDOWS = process.platform === 'win32';
 // network requests to the usage endpoint (the tile then shows an 'off' state).
 const ENABLE_USAGE_METER = true;
 
-// Default shell for the current OS.
-const DEFAULT_SHELL = IS_WINDOWS
-  ? 'powershell.exe'
-  : process.env.SHELL || 'bash';
+// Default shell for the current OS (and login flag on macOS).
+const DEFAULT_SHELL = platform.defaultShell();
+const DEFAULT_SHELL_ARGS = defaultShellArgs();
 
 // Default (fallback) session start directory - the user's home. The real cwd
 // is held by the mutable `activeCwd` below and changed by the project switcher.
@@ -934,8 +939,8 @@ function createWindow() {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     // God Mode v2 kill switch (slice 4): every run of every project. Checked
     // before the Shift bail-out below, and only claimed while a run has
-    // workers - otherwise Ctrl+Shift+K reaches the terminal as before.
-    if (input.shift && input.control && !input.alt && input.code === 'KeyK' && orchestraRuns.anyRunning()) {
+    // workers - otherwise Ctrl/Cmd+Shift+K reaches the terminal as before.
+    if (input.shift && (input.control || input.meta) && !input.alt && input.code === 'KeyK' && orchestraRuns.anyRunning()) {
       event.preventDefault();
       orchestraRuns.killAll();
       return;
@@ -943,7 +948,9 @@ function createWindow() {
     if (input.shift) return;
 
     // Exactly one namespace at a time: Ctrl+Alt+X belongs to neither.
-    const isCtrl = (input.control || input.meta) && !input.alt;
+    // On macOS use Cmd (without Ctrl) so terminal Ctrl+W/Ctrl+T stay intact;
+    // on Windows keep Ctrl (or Meta).
+    const isCtrl = (platform.isMac ? input.meta && !input.control : input.control || input.meta) && !input.alt;
     const isAlt = input.alt && !input.control && !input.meta;
 
     if (isCtrl) {
@@ -2160,7 +2167,7 @@ function spawnInto(session, profile, launch = null) {
   // would swallow the first real drop after a profile restart.
   session.signalShowing = {};
 
-  const proc = pty.spawn(DEFAULT_SHELL, [], {
+  const proc = pty.spawn(DEFAULT_SHELL, DEFAULT_SHELL_ARGS, {
     name: 'xterm-256color',
     cols: session.size.cols,
     rows: session.size.rows,

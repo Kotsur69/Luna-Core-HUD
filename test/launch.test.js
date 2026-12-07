@@ -340,3 +340,91 @@ test('memoryCardLoaded is true only when withMemoryCard really attached the card
   assert.equal(memoryCardLoaded('  claude  ', attach('  claude  ', null)), false, 'trimming alone is not a card');
   assert.equal(memoryCardLoaded('claude', undefined), false);
 });
+
+// ---- Cross-platform POSIX (darwin) vs PowerShell (win32) command builders ----
+
+test('shellQuote uses POSIX single-quote escaping on darwin and PowerShell escaping on win32', () => {
+  assert.equal(launch.shellQuote("/Users/O'Brien/file.md", { platform: 'darwin' }), "'/Users/O'\\''Brien/file.md'");
+  assert.equal(launch.shellQuote("C:\\O'Brien\\file.md", { platform: 'win32' }), "'C:\\O''Brien\\file.md'");
+  assert.equal(launch.shellQuote('plain/path', { platform: 'darwin' }), "'plain/path'");
+  assert.equal(launch.shellQuote('bad\nline', { platform: 'darwin' }), null);
+  assert.equal(launch.shellQuote('bad\x00null', { platform: 'win32' }), null);
+  // Typographic quotes are treated as single quotes by PowerShell, so win32 rejects them.
+  assert.equal(launch.shellQuote('it\u2019s', { platform: 'win32' }), null);
+});
+
+test('formatEnvAssignments produces POSIX KEY=val / export on darwin and $env:KEY on win32', () => {
+  const env = { ANTHROPIC_BASE_URL: 'http://localhost:1234', API_KEY: "a'b", 'BAD-NAME': 'x', BAD_VAL: 'a\nb' };
+  assert.deepEqual(launch.formatEnvAssignments(env, { platform: 'darwin' }), [
+    "ANTHROPIC_BASE_URL='http://localhost:1234'",
+    "API_KEY='a'\\''b'",
+  ]);
+  assert.deepEqual(launch.formatEnvAssignments(env, { platform: 'darwin', exportEnv: true }), [
+    "export ANTHROPIC_BASE_URL='http://localhost:1234'",
+    "export API_KEY='a'\\''b'",
+  ]);
+  assert.deepEqual(launch.formatEnvAssignments(env, { platform: 'win32' }), [
+    "$env:ANTHROPIC_BASE_URL='http://localhost:1234'",
+    "$env:API_KEY='a''b'",
+  ]);
+});
+
+test('joinShellCommands uses && on darwin and ; on win32 (PowerShell 5.1)', () => {
+  assert.equal(launch.joinShellCommands(['cd /tmp', 'claude'], { platform: 'darwin' }), 'cd /tmp && claude');
+  assert.equal(launch.joinShellCommands(['cd C:\\tmp', 'claude'], { platform: 'win32' }), 'cd C:\\tmp; claude');
+});
+
+test('buildShellCommand builds POSIX commands on darwin and PowerShell commands on win32', () => {
+  const macInline = launch.buildShellCommand('claude', {
+    args: ['--model', 'opus', '--mcp-config', '/Users/mati/Library/Application Support/LunaCore/mcp.json'],
+    env: { ANTHROPIC_BASE_URL: 'http://localhost:1234' },
+    platform: 'darwin',
+  });
+  assert.equal(
+    macInline,
+    "ANTHROPIC_BASE_URL='http://localhost:1234' claude --model opus --mcp-config '/Users/mati/Library/Application Support/LunaCore/mcp.json'",
+  );
+  assert.doesNotMatch(macInline, /\$env:/);
+
+  const macExport = launch.buildShellCommand('claude', {
+    args: ['--model', 'opus'],
+    env: { ANTHROPIC_BASE_URL: 'http://localhost:1234', ANTHROPIC_AUTH_TOKEN: 'lmstudio' },
+    exportEnv: true,
+    platform: 'darwin',
+  });
+  assert.equal(
+    macExport,
+    "export ANTHROPIC_BASE_URL='http://localhost:1234' && export ANTHROPIC_AUTH_TOKEN='lmstudio' && claude --model opus",
+  );
+
+  const winCmd = launch.buildShellCommand('claude', {
+    args: ['--model', 'opus', '--mcp-config', 'C:\\Program Files\\LunaCore\\mcp.json'],
+    env: { ANTHROPIC_BASE_URL: 'http://localhost:1234' },
+    platform: 'win32',
+  });
+  assert.equal(
+    winCmd,
+    "$env:ANTHROPIC_BASE_URL='http://localhost:1234'; claude --model opus --mcp-config 'C:\\Program Files\\LunaCore\\mcp.json'",
+  );
+  assert.doesNotMatch(winCmd, /&&/);
+});
+
+test('launch helpers handle macOS POSIX paths for claude and agy', () => {
+  const macCard = '/Users/mati/Library/Application Support/LunaCore/memory-card.md';
+  const carded = launch.withMemoryCard('/opt/homebrew/bin/agy --mode plan', macCard);
+  assert.match(carded, /^\/opt\/homebrew\/bin\/agy --prompt-interactive /);
+  assert.match(carded, /--add-dir '\/Users\/mati\/Library\/Application Support\/LunaCore'$/);
+
+  assert.equal(
+    launch.withSessionId('/Users/mati/.local/bin/claude --model opus', UUID),
+    `/Users/mati/.local/bin/claude --model opus --session-id ${UUID}`,
+  );
+  assert.equal(
+    findExecutable('claude', '/opt/homebrew/bin:/Users/mati/.local/bin', { platform: 'darwin' }, fsWith('/Users/mati/.local/bin/claude')),
+    '/Users/mati/.local/bin/claude',
+  );
+  assert.equal(
+    findExecutable('codex', '/opt/homebrew/bin:/usr/local/bin', { platform: 'darwin' }, fsWith('/opt/homebrew/bin/codex')),
+    '/opt/homebrew/bin/codex',
+  );
+});

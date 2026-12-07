@@ -17,6 +17,7 @@ const paths = require('./paths');
 const { hasText, normalizeText } = require('./localized');
 const { slugify, uniqueId } = require('./projects');
 const { normalizeLocalLaunch } = require('./locallaunch');
+const { normalizeCliCommand } = require('./providers');
 
 // Shipped profiles come from the bundled root; the user's override - which is
 // where API keys live, hence gitignored - lives in the WRITABLE root and is
@@ -43,15 +44,22 @@ function readJson(file) {
   }
 }
 
+/** Normalizes a profile's start command for the target OS (no .exe/C:\ on darwin). */
+function normalizeProfileCommand(command, opts = {}) {
+  if (typeof command !== 'string') return '';
+  if (!command.trim()) return '';
+  return normalizeCliCommand(command, opts);
+}
+
 /** Validates and normalizes a single profile. Returns an object or null. */
-function normalizeProfile(p) {
+function normalizeProfile(p, opts = {}) {
   if (!p || typeof p !== 'object') return null;
   if (typeof p.id !== 'string' || !p.id) return null;
   // Label may be a string or a { pl, en } object - see src/localized.js.
   // The renderer picks the language, not the loader (the switch is live).
   if (!hasText(p.label)) return null;
   // command may be empty ("" = bare shell, no auto-start) but must be a string.
-  const command = typeof p.command === 'string' ? p.command : '';
+  const command = typeof p.command === 'string' ? normalizeProfileCommand(p.command, opts) : '';
   const args = Array.isArray(p.args) ? p.args.filter((a) => typeof a === 'string') : [];
   const env =
     p.env && typeof p.env === 'object' && !Array.isArray(p.env)
@@ -350,6 +358,7 @@ module.exports = {
   loadProfiles,
   getProfile,
   normalizeProfile,
+  normalizeProfileCommand,
   redactProfile,
   addProfile,
   updateProfile,

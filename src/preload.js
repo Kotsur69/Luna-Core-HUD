@@ -23,6 +23,9 @@ const scopedPayload = (payload) => {
 };
 
 contextBridge.exposeInMainWorld('lunacore', {
+  /** Host OS platform ('win32' | 'darwin' | 'linux'), read-only string for UI adaptation. */
+  platform: process.platform,
+
   // --- PASSIVE OBSERVER: PTY stdout stream -> renderer ---
   // NOTE: since the tabs version, every event carries a sessionId. The renderer
   // keeps a separate xterm buffer per tab, so it needs to know whose data this

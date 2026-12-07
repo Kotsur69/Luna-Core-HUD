@@ -10,6 +10,9 @@ const assert = require('node:assert/strict');
 
 const {
   readUiPrefs,
+  defaultTermFontFamily,
+  DEFAULT_TERM_FONT_WIN,
+  DEFAULT_TERM_FONT_MAC,
   clampTermPrefs,
   clampAutoCompactPrefs,
   cleanCollapsed,
@@ -22,7 +25,7 @@ const {
 const { loadLayouts } = require('../src/layouts.js');
 
 const DEFAULTS = {
-  termFontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
+  termFontFamily: defaultTermFontFamily(),
   termFontSize: 14,
   termLineHeight: 1.0,
   termLetterSpacing: 0,
@@ -553,4 +556,14 @@ test('cleanUsageVisibility repairs non-booleans per field and an all-off tab to 
 test('readUiPrefs always hands back a valid usageVisibility', () => {
   const { usageVisibility } = readUiPrefs();
   assert.deepEqual(usageVisibility, cleanUsageVisibility(usageVisibility));
+});
+
+test('defaultTermFontFamily and clampTermPrefs pick native font defaults for darwin vs win32', () => {
+  assert.equal(defaultTermFontFamily({ platform: 'darwin' }), DEFAULT_TERM_FONT_MAC);
+  assert.equal(defaultTermFontFamily({ platform: 'win32' }), DEFAULT_TERM_FONT_WIN);
+  assert.match(DEFAULT_TERM_FONT_MAC, /SF Mono/);
+  assert.doesNotMatch(DEFAULT_TERM_FONT_MAC, /Cascadia|Consolas/);
+  assert.equal(clampTermPrefs({}, { platform: 'darwin' }).termFontFamily, DEFAULT_TERM_FONT_MAC);
+  assert.equal(clampTermPrefs({}, { platform: 'win32' }).termFontFamily, DEFAULT_TERM_FONT_WIN);
+  assert.equal(clampTermPrefs({ termFontFamily: 'JetBrains Mono' }, { platform: 'darwin' }).termFontFamily, 'JetBrains Mono');
 });
