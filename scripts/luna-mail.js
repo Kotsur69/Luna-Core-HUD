@@ -165,9 +165,20 @@ function validateRecipients(to, cc) {
   return result;
 }
 
+/** The realpath of `dir`, or its plain resolved form when it does not exist. */
+function realOrResolved(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
 /** True when `p` (already resolved) is a secret-looking file or sits inside `protectedDir`. */
 function isSensitivePath(p, protectedDir) {
-  const rel = protectedDir ? path.relative(protectedDir, p) : '..';
+  // `p` is a realpath, so resolve protectedDir the same way: a symlinked config
+  // dir (macOS /var -> /private/var) must not let its files slip through.
+  const rel = protectedDir ? path.relative(realOrResolved(protectedDir), p) : '..';
   if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true;
   const parts = p.split(/[\\/]+/).map((s) => s.toLowerCase());
   if (parts.some((s) => SENSITIVE_DIRS.includes(s))) return true;
