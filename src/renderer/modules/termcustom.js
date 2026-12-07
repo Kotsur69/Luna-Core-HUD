@@ -111,8 +111,11 @@ const CURATED_FONTS = new Set(
 // Mirrors uiprefs.js's DEFAULTS for the term* fields (§5) - same duplication
 // appearance.js already accepts for theme/lang/sound (renderer has no access
 // to the main-process module, only to what getUiPrefs() returns over IPC).
+const IS_MAC = Boolean(typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
 const TERM_DEFAULTS = {
-  termFontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
+  termFontFamily: IS_MAC
+    ? 'SF Mono, Menlo, Monaco, "Courier New", monospace'
+    : 'Cascadia Code, Consolas, "Courier New", monospace',
   termFontSize: 14,
   termLineHeight: 1.0,
   termLetterSpacing: 0,

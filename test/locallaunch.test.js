@@ -17,6 +17,8 @@ const {
   resolveLocalLaunch,
   buildLocalEnv,
   buildLocalArgs,
+  buildLocalLaunchCommand,
+  ensureEmptyMcpConfig,
   prepareLocalLaunch,
   launchWhenReady,
   LEAN_DISALLOWED_TOOLS,
@@ -286,4 +288,62 @@ test('launchWhenReady drops a stale prep after a newer launch or a close', async
     isLive: () => false,
   });
   assert.deepStrictEqual(spawned, ['new']);
+});
+
+// --- macOS / POSIX vs Windows local launch commands --------------------------
+
+test('buildLocalArgs handles macOS paths with spaces and rejects control characters', () => {
+  const macPath = '/Users/mati/Library/Application Support/LunaCore/lmstudio-empty-mcp.json';
+  const res = buildLocalArgs({ leanMcp: true, leanTools: false }, { mcpConfigPath: macPath });
+  assert.deepStrictEqual(res.args, ['--strict-mcp-config', '--mcp-config', `'${macPath}'`]);
+  assert.deepStrictEqual(res.notes, []);
+
+  const bad = buildLocalArgs({ leanMcp: true }, { mcpConfigPath: '/Users/mati/\nbad.json' });
+  assert.deepStrictEqual(bad.args, []);
+  assert.deepStrictEqual(bad.notes, ['mcp-config-unavailable']);
+});
+
+test('ensureEmptyMcpConfig joins paths for darwin and win32 platforms', () => {
+  const written = new Map();
+  const fakeFs = {
+    readFileSync: (f) => {
+      if (!written.has(f)) throw new Error('ENOENT');
+      return written.get(f);
+    },
+    writeFileSync: (f, data) => written.set(f, data),
+  };
+  const macFile = ensureEmptyMcpConfig('/Users/mati/Library/Application Support/LunaCore', fakeFs, { platform: 'darwin' });
+  assert.strictEqual(macFile, '/Users/mati/Library/Application Support/LunaCore/lmstudio-empty-mcp.json');
+  const winFile = ensureEmptyMcpConfig('C:\\Users\\mati\\AppData\\Roaming\\LunaCore', fakeFs, { platform: 'win32' });
+  assert.strictEqual(winFile, 'C:\\Users\\mati\\AppData\\Roaming\\LunaCore\\lmstudio-empty-mcp.json');
+});
+
+test('buildLocalLaunchCommand uses POSIX syntax on darwin and PowerShell syntax on win32', () => {
+  const prep = {
+    envOverrides: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:5555', ANTHROPIC_MODEL: 'qwen/coder' },
+    extraArgs: ['--strict-mcp-config', '--mcp-config', "'/Users/mati/empty.json'"],
+  };
+
+  const macCmd = buildLocalLaunchCommand('claude', prep, { platform: 'darwin' });
+  assert.strictEqual(
+    macCmd,
+    "ANTHROPIC_BASE_URL='http://127.0.0.1:5555' ANTHROPIC_MODEL='qwen/coder' claude --strict-mcp-config --mcp-config '/Users/mati/empty.json'",
+  );
+  assert.strictEqual(macCmd.includes('$env:'), false);
+
+  const macExport = buildLocalLaunchCommand('claude', prep, { platform: 'darwin', exportEnv: true });
+  assert.strictEqual(
+    macExport,
+    "export ANTHROPIC_BASE_URL='http://127.0.0.1:5555' && export ANTHROPIC_MODEL='qwen/coder' && claude --strict-mcp-config --mcp-config '/Users/mati/empty.json'",
+  );
+
+  const winCmd = buildLocalLaunchCommand('claude', {
+    ...prep,
+    extraArgs: ['--strict-mcp-config', '--mcp-config', "'C:\\data\\empty.json'"],
+  }, { platform: 'win32' });
+  assert.strictEqual(
+    winCmd,
+    "$env:ANTHROPIC_BASE_URL='http://127.0.0.1:5555'; $env:ANTHROPIC_MODEL='qwen/coder'; claude --strict-mcp-config --mcp-config 'C:\\data\\empty.json'",
+  );
+  assert.strictEqual(winCmd.includes('&&'), false);
 });

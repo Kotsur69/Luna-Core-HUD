@@ -27,6 +27,7 @@
 
 const fs = require('fs');
 const paths = require('./paths');
+const { isMacPlatform } = require('./platform');
 const { EFFORTS, isEffort } = require('./efforts');
 const { CLAUDE_MODELS, AGY_MODEL } = require('./claudeModels');
 const { WORKER_MODELS, isWorkerModel } = require('./workerModels');
@@ -48,6 +49,13 @@ const file = () => paths.local('ui.local.json');
 const LANGS = ['pl', 'en'];
 const KEYSTROKE_VARIANT_IDS = ['mechanical', 'soft', 'scifi', 'typewriter'];
 const TERM_CURSOR_STYLES = ['block', 'underline', 'bar'];
+const DEFAULT_TERM_FONT_WIN = 'Cascadia Code, Consolas, "Courier New", monospace';
+const DEFAULT_TERM_FONT_MAC = 'SF Mono, Menlo, Monaco, "Courier New", monospace';
+
+/** Default monospace terminal font stack for the target OS. */
+function defaultTermFontFamily(opts = {}) {
+  return isMacPlatform(opts) ? DEFAULT_TERM_FONT_MAC : DEFAULT_TERM_FONT_WIN;
+}
 // Feature #4: what an ARMED auto-compact watches. 'context' = the original 85%
 // context-window threshold; 'turns' = every N completed turns on the active
 // tab; 'time' = N minutes since the last compact, gated by context also being
@@ -204,7 +212,7 @@ const DEFAULTS = {
   // Terminal Appearance Customizer (DONE_TERMINAL_CUSTOMIZER_PLAN.md). Global, not
   // per-tab/per-profile - confirmed 2026-08-13, matches how theme/sound prefs
   // already behave app-wide.
-  termFontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
+  termFontFamily: defaultTermFontFamily(),
   termFontSize: 14,
   termLineHeight: 1.0,
   termLetterSpacing: 0,
@@ -630,8 +638,11 @@ function cleanCustomLayouts(raw) {
  * back to DEFAULTS on a missing/wrong-typed/out-of-range value, so a garbage
  * or partial input always yields a fully-populated, safe-to-apply result.
  */
-function clampTermPrefs(raw) {
+function clampTermPrefs(raw, opts = {}) {
   const obj = raw && typeof raw === 'object' ? raw : {};
+  const fallbackFont = opts && (typeof opts === 'string' || opts.platform)
+    ? defaultTermFontFamily(opts)
+    : DEFAULTS.termFontFamily;
   const num = (v, min, max, fallback) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
@@ -651,7 +662,7 @@ function clampTermPrefs(raw) {
     termFontFamily:
       typeof obj.termFontFamily === 'string' && obj.termFontFamily.trim()
         ? obj.termFontFamily
-        : DEFAULTS.termFontFamily,
+        : fallbackFont,
     termFontSize: Math.round(num(obj.termFontSize, 8, 32, DEFAULTS.termFontSize)),
     termLineHeight: num(obj.termLineHeight, 0.8, 3, DEFAULTS.termLineHeight),
     termLetterSpacing: num(obj.termLetterSpacing, -5, 20, DEFAULTS.termLetterSpacing),
@@ -1107,6 +1118,9 @@ function writeUiPrefs(partial) {
 module.exports = {
   readUiPrefs,
   writeUiPrefs,
+  defaultTermFontFamily,
+  DEFAULT_TERM_FONT_WIN,
+  DEFAULT_TERM_FONT_MAC,
   clampTermPrefs,
   clampAutoCompactPrefs,
   clampModifierPrefs,

@@ -37,7 +37,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
-const { killTree } = require('./lunasworkAdapters');
+const { killTree, isWinPlatform } = require('./platform');
+const { shellQuote, buildShellCommand } = require('./launch');
 
 const REPO_URL = 'https://github.com/Kotsur69/claude-code-setup.git';
 const REPO_DIRNAME = '.luna-setup-repo';
@@ -76,6 +77,30 @@ const bad = (error, detail) => (detail ? { ok: false, error, detail } : { ok: fa
 /** Is this a profile name the switcher may be asked about? */
 function validName(name) {
   return typeof name === 'string' && NAME_RE.test(name);
+}
+
+/**
+ * Formats a shell-runnable invocation of the luna-setup CLI for the target OS:
+ * - Windows PowerShell: `$env:ELECTRON_RUN_AS_NODE='1'; & '<node>' '<script>' ...`
+ * - macOS / POSIX: `ELECTRON_RUN_AS_NODE='1' '<node>' '<script>' ...` (or `export ... && ...`)
+ *
+ * @param {string} nodePath
+ * @param {string} scriptPath
+ * @param {string[]} [args]
+ * @param {{platform?:string, exportEnv?:boolean}} [opts]
+ * @returns {string|null}
+ */
+function formatSwitcherCommand(nodePath, scriptPath, args = [], opts = {}) {
+  const quotedNode = shellQuote(nodePath, opts);
+  const quotedScript = shellQuote(scriptPath, opts);
+  if (!quotedNode || !quotedScript) return null;
+  const base = isWinPlatform(opts) ? `& ${quotedNode} ${quotedScript}` : `${quotedNode} ${quotedScript}`;
+  return buildShellCommand(base, {
+    args: Array.isArray(args) ? args : [],
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+    exportEnv: Boolean(opts && opts.exportEnv === true),
+    platform: opts && opts.platform,
+  });
 }
 
 /**
@@ -565,6 +590,7 @@ module.exports = {
   NAME_RE,
   DEFAULT_TIMEOUTS,
   validName,
+  formatSwitcherCommand,
   parseJsonOutput,
   tokensOf,
   createClaudeSetup,
