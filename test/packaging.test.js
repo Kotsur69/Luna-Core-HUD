@@ -72,3 +72,36 @@ test('the evaluator catches the old top-level-only glob', () => {
   assert.equal(isPacked('config/claude-accounts.local.json', narrowed), false);
   assert.equal(isPacked('config/orchestra/foo.local.json', narrowed), true);
 });
+
+test('macOS build target produces dmg and zip with icon.icns and unsigned identity', () => {
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON, 'utf8'));
+  assert.equal(pkg.scripts['dist:mac'], 'electron-builder --mac');
+  assert.equal(pkg.scripts['pack:mac'], 'electron-builder --mac --dir');
+
+  const mac = pkg.build && pkg.build.mac;
+  assert.ok(mac && typeof mac === 'object', 'package.json build.mac must be configured');
+  assert.equal(mac.icon, 'assets/icon.icns');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', mac.icon)), 'assets/icon.icns must exist');
+  assert.equal(mac.category, 'public.app-category.developer-tools');
+  assert.equal(mac.identity, null);
+
+  const targets = Array.isArray(mac.target) ? mac.target : [];
+  const targetNames = targets.map((entry) => (typeof entry === 'string' ? entry : entry && entry.target));
+  assert.ok(targetNames.includes('dmg'), 'build.mac.target must include dmg');
+  assert.ok(targetNames.includes('zip'), 'build.mac.target must include zip');
+});
+
+test('asarUnpack covers @lydell/node-pty and its platform-specific prebuild packages', () => {
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON, 'utf8'));
+  const unpack = pkg && pkg.build && pkg.build.asarUnpack;
+  assert.ok(Array.isArray(unpack), 'package.json build.asarUnpack must be an array');
+  assert.ok(unpack.some((p) => path.posix.matchesGlob('node_modules/@lydell/node-pty/index.js', p)), 'must unpack @lydell/node-pty');
+  assert.ok(
+    unpack.some((p) => path.posix.matchesGlob('node_modules/@lydell/node-pty-darwin-x64/prebuilds/darwin-x64/pty.node', p)),
+    'must unpack darwin-x64 pty.node',
+  );
+  assert.ok(
+    unpack.some((p) => path.posix.matchesGlob('node_modules/@lydell/node-pty-darwin-arm64/prebuilds/darwin-arm64/spawn-helper', p)),
+    'must unpack darwin-arm64 spawn-helper',
+  );
+});
