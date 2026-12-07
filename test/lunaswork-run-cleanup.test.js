@@ -31,7 +31,7 @@ const exists = (cwd, ref) => {
 };
 
 function makeRepo(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-rc-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lw-rc-')));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}));
   const origin = path.join(root, 'origin.git');
   const repo = path.join(root, 'game');

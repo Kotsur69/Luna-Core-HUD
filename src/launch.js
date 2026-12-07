@@ -77,6 +77,13 @@ const AGY_PERMISSION_FLAGS = Object.freeze({
 /** First message of an agy tab resumed by LunaCore. No quotes in it. */
 const AGY_RESUME_MESSAGE = 'LunaCore restarted this session. Continue exactly where you left off.';
 
+/** True when `p` looks like a Windows drive or UNC path (on any host OS). */
+const isWinPath = (p) => typeof p === 'string' && (/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\'));
+/** Basename across both POSIX and Windows separators, independent of host OS. */
+const crossBasename = (p) => String(p || '').split(/[\\/]/).pop() || '';
+/** Dirname that handles Windows paths even when running on macOS/Linux. */
+const crossDirname = (p) => (isWinPath(p) ? path.win32.dirname(p) : path.dirname(p));
+
 /**
  * Appends `--session-id <uuid>` to a start command when it is safe to do so.
  *
@@ -92,8 +99,7 @@ function withSessionId(command, uuid) {
   if (!cmd || !uuid) return null; // bare shell - the user launches what they like
 
   const first = cmd.split(/\s+/)[0].replace(/^["']|["']$/g, '');
-  const bin = path
-    .basename(first)
+  const bin = crossBasename(first)
     .replace(/\.(exe|cmd|bat|ps1)$/i, '')
     .toLowerCase();
   if (bin !== 'claude') return null; // some other program - not ours to label
@@ -120,7 +126,7 @@ function withIntakeMcp(command, configPath) {
   const cmd = String(command || '').trim();
   if (!cmd || typeof configPath !== 'string' || !configPath || configPath.includes("'")) return cmd;
   const first = cmd.split(/\s+/)[0].replace(/^["']|["']$/g, '');
-  const bin = path.basename(first).replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  const bin = crossBasename(first).replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
   if (bin !== 'claude' || /(^|\s)--strict-mcp-config(\s|$)/.test(cmd)) return cmd;
   return `${cmd} --mcp-config '${configPath}'`;
 }
@@ -168,7 +174,7 @@ function agyMemoryCard(cmd, cardPath) {
     `Read the LunaCore project memory card in the file \`${cardPath}\`. ` +
     'It is background about this project, not a task: change nothing, ' +
     'answer in one short line that you have read it, then wait for my request.';
-  return [bin, AGY_PROMPT_FLAG, `'${message}'`, ...rest, '--add-dir', `'${path.dirname(cardPath)}'`].join(' ');
+  return [bin, AGY_PROMPT_FLAG, `'${message}'`, ...rest, '--add-dir', `'${crossDirname(cardPath)}'`].join(' ');
 }
 
 /**
@@ -209,7 +215,7 @@ function memoryCardLoaded(launched, carded) {
  */
 function commandBinary(command) {
   const first = String(command || '').trim().split(/\s+/)[0].replace(/^["']|["']$/g, '');
-  return path.basename(first).replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  return crossBasename(first).replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
 }
 
 /** True when a start command launches the `claude` CLI itself. */
@@ -363,7 +369,7 @@ const PATH_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 /** An absolute path that fits a single-quoted shell argument (no quotes, no control characters), or null. */
 const quotablePath = (p) =>
-  (typeof p === 'string' && p && path.isAbsolute(p) && !UNSAFE_QUOTE_RE.test(p) && !PATH_CONTROL_RE.test(p) ? `'${p}'` : null);
+  (typeof p === 'string' && p && (path.isAbsolute(p) || isWinPath(p)) && !UNSAFE_QUOTE_RE.test(p) && !PATH_CONTROL_RE.test(p) ? `'${p}'` : null);
 
 /**
  * The tool kit's flags of a Luna's Work worker task (src/lunasworkToolkitLaunch.js):

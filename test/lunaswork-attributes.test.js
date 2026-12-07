@@ -74,6 +74,9 @@ test('the block goes to info/attributes, a linked worktree reads it, and the che
 test('an uncommitted LunaCore block in a tracked .gitattributes is taken out and the file restored', async (t) => {
   const own = '* text=auto\r\n*.png binary\r\n';
   const { repo } = makeRepo(t, { '.gitattributes': own });
+  // Match a CRLF checkout on non-Windows hosts so `git checkout -- .gitattributes`
+  // restores the same CRLF bytes committed by `own`.
+  git(repo, 'config', 'core.eol', 'crlf');
   // What an earlier LunaCore left: the block appended (and the line endings normalized).
   fs.writeFileSync(path.join(repo, '.gitattributes'), Scene.withAttributesBlock(own));
   assert.equal(status(repo), 'M .gitattributes');

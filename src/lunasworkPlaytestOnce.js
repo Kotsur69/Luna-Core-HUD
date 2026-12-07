@@ -78,7 +78,7 @@ const list = (v) => (Array.isArray(v) ? v : []);
 const finiteOrNull = (v) => (Number.isFinite(v) ? v : null);
 const isLimit = (res) => isObj(res) && res.error === 'limit';
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const fileName = (p) => path.basename(p.replace(/[\\/]+$/, '')) || '...';
+const fileName = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '...';
 /** An error text for the renderer: capped, every absolute path cut to its file name. */
 const withoutPaths = (v) => capped(capped(v, MAX_TEXT_CHARS * 2).replace(ABS_PATH_RE, fileName));
 
