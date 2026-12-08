@@ -51,6 +51,7 @@ const os = require('os');
 const path = require('path');
 const { AGY_MODEL } = require('./claudeModels');
 const { isAgyModel } = require('./workerModels');
+const { ACCOUNT_ENV } = require('./claudeaccounts');
 
 /** Every Gmail connector tool, so a job can deny all but the ones it uses. */
 const GMAIL_TOOLS = [
@@ -162,6 +163,35 @@ function unwrapJobOutput(stdout) {
   return { answer: parseLooseJson(text), isError, costUsd };
 }
 
+/** The CLI envelope's num_turns, or null when it is missing or unreadable. */
+function jobTurns(stdout) {
+  try {
+    const n = JSON.parse(stdout).num_turns;
+    return typeof n === 'number' ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The env of a connector job: without the token the account-failover layer
+ * injected (marked by ACCOUNT_ENV). A `claude setup-token` token carries no
+ * claude.ai connector scope - verified live 2026-12-08: under it a headless
+ * job lists no Gmail tools at all - so the job runs on the stored
+ * `claude auth login`, which does load them. A token the env chose itself
+ * (no marker) is left alone. Keys are matched case-insensitively (Windows).
+ * Returns a new object; `env` is not mutated.
+ * @param {Record<string,string>} env
+ * @returns {Record<string,string>}
+ */
+function connectorEnv(env) {
+  const keys = Object.keys(env);
+  const injected = keys.some((k) => k.toUpperCase() === ACCOUNT_ENV && env[k]);
+  if (!injected) return { ...env };
+  const drop = new Set(['CLAUDE_CODE_OAUTH_TOKEN', ACCOUNT_ENV]);
+  return Object.fromEntries(keys.filter((k) => !drop.has(k.toUpperCase())).map((k) => [k, env[k]]));
+}
+
 /** Parses `text` as a JSON object, tolerating a fence or prose around it. */
 function parseLooseJson(text) {
   const tryParse = (s) => {
@@ -253,7 +283,8 @@ function runJob({ prompt, model, allowed, lean, readOnly = false, cwd = null, en
     // Non-lean jobs need the claude.ai connectors; Claude Code defaults to
     // non-blocking MCP startup, which can fire turn 1 before Gmail connects
     // and leave the model with tools=[].
-    const jobEnv = lean ? env : { ...(env || process.env), MCP_CONNECTION_NONBLOCKING: 'false' };
+    // They also run on the stored login, not a failover setup-token (connectorEnv).
+    const jobEnv = lean ? env : { ...connectorEnv(env || process.env), MCP_CONNECTION_NONBLOCKING: 'false' };
     const child = exec(
       'claude',
       args,
@@ -269,7 +300,12 @@ function runJob({ prompt, model, allowed, lean, readOnly = false, cwd = null, en
         }
         const { answer, isError, costUsd } = unwrapJobOutput(stdout || '');
         if (isError) return resolve({ ok: false, reason: 'cli-error', costUsd });
-        if (!answer) return resolve({ ok: false, reason: 'bad-json', costUsd });
+        if (!answer) {
+          // A connector job must call a tool, so prose after a single turn
+          // means the model had none: the claude.ai connectors did not load.
+          const noConnector = !lean && jobTurns(stdout || '') === 1;
+          return resolve({ ok: false, reason: noConnector ? 'no-connector' : 'bad-json', costUsd });
+        }
         return resolve({ ok: true, answer, costUsd });
       }
     );
@@ -300,6 +336,7 @@ module.exports = {
   READ_ONLY_MAX_TURNS,
   buildJobArgs,
   unwrapJobOutput,
+  connectorEnv,
   parseLooseJson,
   runJob,
   clampString,

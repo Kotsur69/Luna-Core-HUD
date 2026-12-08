@@ -17,6 +17,7 @@ const ERROR_KEYS = {
   timeout: 'mc.err.timeout',
   'bad-json': 'mc.err.badJson',
   'cli-error': 'mc.err.cli',
+  'no-connector': 'mc.err.noConnector',
   busy: 'mc.err.busy',
   'nothing-approved': 'mc.err.nothingApproved',
   'bad-draft': 'mc.err.badDraft',
