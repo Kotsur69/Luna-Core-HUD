@@ -1,47 +1,166 @@
 // ============================================================================
-// LunaCore - voice ducking: auto-pause now-playing media while Luna narrates
+// LunaCore - voice ducking while Luna narrates
 // ----------------------------------------------------------------------------
-// When the SAPI read-aloud narration (soundReadOutputEnabled, §11.2) starts
-// speaking, pause whatever GSMTC media session is playing (Spotify, a browser
-// tab, a podcast app - anything Windows' own media flyout controls), then
-// resume it when the narration finishes. Only ever resumes media THIS module
-// paused, so a track the user paused by hand stays paused.
+//   - Windows: pauses whatever GSMTC media session is playing when read-aloud
+//     narration starts, then resumes it when narration finishes. Only ever
+//     resumes media THIS module paused.
+//   - macOS (darwin): reads the current system output volume via `osascript`
+//     (`output volume of (get volume settings)`), lowers it via `set volume
+//     output volume N`, and restores the exact prior volume when narration
+//     finishes (or synchronously via restoreSync() on app quit).
 //
-// Narration only, by decision (2026-08-27): a multi-second read-aloud is
-// worth pausing a podcast for; the 1-2s canned voice lines
-// (welcome/needYou/done/usage) are not, and the transport round-trip would
-// land after they had already finished.
-//
-// Pure policy core: "is it enabled", "is media playing", and the actual
-// pause/resume calls are all injected, so this is unit-testable with no mpv,
-// no PowerShell, and no GSMTC. The wiring in main.js supplies the real
-// implementations (readUiPrefs, mediaSampler.current(), sendTransportCommand).
+// Pure policy + injectable execFile/execFileSync so unit tests never run a
+// real osascript or GSMTC command.
 // ============================================================================
 
 'use strict';
 
+const { execFile, execFileSync } = require('child_process');
+
+const DARWIN_GET_VOLUME_SCRIPT = 'output volume of (get volume settings)';
+const DARWIN_DEFAULT_DUCK_FACTOR = 0.25;
+const DARWIN_TIMEOUT_MS = 5000;
+
+function defaultLog(msg) {
+  console.warn(`[voiceduck] ${msg}`);
+}
+
+/**
+ * Parses `osascript -e 'output volume of (get volume settings)'` stdout into
+ * an integer 0..100, or null when unparseable / "missing value".
+ * @param {string} stdout
+ * @returns {number|null}
+ */
+function parseDarwinOutputVolume(stdout) {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*$/.exec(String(stdout || ''));
+  if (!m) return null;
+  const n = Math.round(Number(m[1]));
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
+/** Clamps a volume percentage to an integer 0..100 before passing to osascript. */
+function clampPercent(n) {
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(100, v));
+}
+
+/** Reads macOS output volume (0..100) via osascript, or null on failure. */
+function getDarwinOutputVolume(deps = {}) {
+  const execFileImpl = deps.execFile || execFile;
+  const log = deps.log || defaultLog;
+  return new Promise((resolve) => {
+    try {
+      execFileImpl(
+        'osascript',
+        ['-e', DARWIN_GET_VOLUME_SCRIPT],
+        { timeout: DARWIN_TIMEOUT_MS },
+        (err, stdout, stderr) => {
+          if (err) {
+            log(`get volume failed: ${String((stderr && stderr.trim()) || err.message || err)}`);
+            resolve(null);
+            return;
+          }
+          const vol = parseDarwinOutputVolume(stdout);
+          if (vol === null) log(`unparseable volume output: ${JSON.stringify(String(stdout || '').slice(0, 80))}`);
+          resolve(vol);
+        },
+      );
+    } catch (err) {
+      log(`get volume spawn failed: ${(err && err.message) || String(err)}`);
+      resolve(null);
+    }
+  });
+}
+
+/** Sets macOS output volume (clamped 0..100) via osascript. Resolves boolean. */
+function setDarwinOutputVolume(level, deps = {}) {
+  const execFileImpl = deps.execFile || execFile;
+  const log = deps.log || defaultLog;
+  const clamped = clampPercent(level);
+  return new Promise((resolve) => {
+    try {
+      execFileImpl(
+        'osascript',
+        ['-e', `set volume output volume ${clamped}`],
+        { timeout: DARWIN_TIMEOUT_MS },
+        (err, _stdout, stderr) => {
+          if (err) {
+            log(`set volume ${clamped} failed: ${String((stderr && stderr.trim()) || err.message || err)}`);
+            resolve(false);
+            return;
+          }
+          resolve(true);
+        },
+      );
+    } catch (err) {
+      log(`set volume spawn failed: ${(err && err.message) || String(err)}`);
+      resolve(false);
+    }
+  });
+}
+
 /**
  * @param {object} deps
- * @param {() => boolean} deps.isEnabled      voiceDuckingEnabled pref, read live
- * @param {() => boolean} deps.isMediaPlaying a GSMTC session is currently playing
- * @param {() => (Promise<any>|any)} deps.pauseMedia   send the transport "pause"
- * @param {() => (Promise<any>|any)} deps.resumeMedia  send the transport "play"
- * @returns {{ onVoiceActive: (active: boolean) => Promise<void>, readonly pausedByUs: boolean }}
+ * @param {string} [deps.platform]              'darwin' enables osascript volume ducking
+ * @param {() => boolean} deps.isEnabled        voiceDuckingEnabled pref, read live
+ * @param {() => boolean} [deps.isMediaPlaying] a GSMTC session is currently playing (Windows)
+ * @param {() => (Promise<any>|any)} [deps.pauseMedia]  send transport "pause" (Windows)
+ * @param {() => (Promise<any>|any)} [deps.resumeMedia] send transport "play" (Windows)
+ * @param {number} [deps.duckFactor]            macOS volume multiplier while active (0..1, default 0.25)
+ * @param {Function} [deps.execFile]            injectable child_process.execFile (macOS tests)
+ * @param {Function} [deps.execFileSync]        injectable child_process.execFileSync (macOS quit restore)
+ * @param {(msg:string) => void} [deps.log]     failure logger
  */
-function createVoiceDuck({ isEnabled, isMediaPlaying, pauseMedia, resumeMedia }) {
-  // True only between a pause WE issued and its matching resume. The single
-  // source of truth for "should the resume happen" - deliberately not
-  // re-checked against isEnabled(), so toggling the setting off mid-narration
-  // still restores playback we interrupted.
+function createVoiceDuck({
+  platform,
+  isEnabled,
+  isMediaPlaying,
+  pauseMedia,
+  resumeMedia,
+  duckFactor = DARWIN_DEFAULT_DUCK_FACTOR,
+  execFile: execFileImpl = execFile,
+  execFileSync: execFileSyncImpl = execFileSync,
+  log = defaultLog,
+}) {
+  // True only between a pause/duck WE issued and its matching resume/restore.
+  // Deliberately not re-checked against isEnabled() on release so toggling the
+  // setting off mid-narration still restores playback / volume we interrupted.
   let pausedByUs = false;
+  let priorVolume = null;
+  const factor =
+    typeof duckFactor === 'number' && Number.isFinite(duckFactor)
+      ? Math.max(0, Math.min(1, duckFactor))
+      : DARWIN_DEFAULT_DUCK_FACTOR;
 
-  /**
-   * Called with `true` when the narration channel starts playing and `false`
-   * when it goes fully idle (main.js drives this off SoundManager's mpv
-   * start-file/end-file counter).
-   * @param {boolean} active
-   */
+  const isDarwin = platform === 'darwin';
+
   async function onVoiceActive(active) {
+    if (isDarwin) {
+      if (active) {
+        if (pausedByUs || !isEnabled()) return;
+        const current = await getDarwinOutputVolume({ execFile: execFileImpl, log });
+        if (current === null) return;
+        const target = clampPercent(Math.round(current * factor));
+        priorVolume = current;
+        pausedByUs = true;
+        const ok = await setDarwinOutputVolume(target, { execFile: execFileImpl, log });
+        if (!ok) {
+          priorVolume = null;
+          pausedByUs = false;
+        }
+      } else {
+        if (!pausedByUs) return;
+        const restoreTo = priorVolume;
+        priorVolume = null;
+        pausedByUs = false;
+        if (restoreTo !== null) {
+          await setDarwinOutputVolume(restoreTo, { execFile: execFileImpl, log });
+        }
+      }
+      return;
+    }
+
     if (active) {
       if (pausedByUs || !isEnabled() || !isMediaPlaying()) return;
       pausedByUs = true;
@@ -53,12 +172,42 @@ function createVoiceDuck({ isEnabled, isMediaPlaying, pauseMedia, resumeMedia })
     }
   }
 
+  /**
+   * Synchronous quit-path cleanup: on macOS, restores the prior output volume
+   * immediately so quitting mid-narration never leaves the Mac muted/quiet.
+   */
+  function restoreSync() {
+    if (!isDarwin || !pausedByUs) return;
+    const restoreTo = priorVolume;
+    priorVolume = null;
+    pausedByUs = false;
+    if (restoreTo === null) return;
+    try {
+      execFileSyncImpl('osascript', ['-e', `set volume output volume ${clampPercent(restoreTo)}`], {
+        timeout: DARWIN_TIMEOUT_MS,
+        stdio: 'ignore',
+      });
+    } catch (err) {
+      log(`restore volume on quit failed: ${(err && err.message) || String(err)}`);
+    }
+  }
+
   return {
     onVoiceActive,
+    restoreSync,
     get pausedByUs() {
       return pausedByUs;
+    },
+    get priorVolume() {
+      return priorVolume;
     },
   };
 }
 
-module.exports = { createVoiceDuck };
+module.exports = {
+  createVoiceDuck,
+  parseDarwinOutputVolume,
+  getDarwinOutputVolume,
+  setDarwinOutputVolume,
+  DARWIN_GET_VOLUME_SCRIPT,
+};

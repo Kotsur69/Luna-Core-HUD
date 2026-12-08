@@ -1,20 +1,20 @@
 // ============================================================================
-// LunaCore - "Don't sleep" toggle (runs an external keep-awake .bat)
+// LunaCore - "Don't sleep" toggle (Windows .bat / macOS powerSaveBlocker|caffeinate)
 // ----------------------------------------------------------------------------
-// The green/red chip in the terminal bar (renderer/modules/keepawake.js). ON launches Mati's own keep-awake script
-// (a .bat that runs keep-awake.ps1 -KeepDisplayOn: blocks sleep AND the screen
-// timeout); OFF kills that process tree. Windows drops the power request the
-// moment the script's process dies, so killing it is a clean release.
+// The green/red chip in the terminal bar (renderer/modules/keepawake.js).
+//   - Windows: ON launches Mati's own keep-awake script (a .bat that runs
+//     keep-awake.ps1 -KeepDisplayOn: blocks sleep AND the screen timeout);
+//     OFF kills that process tree. The script path lives in
+//     config/keepawake.local.json ({ "script": "C:\\...\\Keep Awake.bat" }).
+//   - macOS (darwin): ON uses Electron's powerSaveBlocker ('prevent-display-sleep')
+//     first when injected; otherwise spawns a managed `caffeinate -dims` child
+//     process that is killed on release and synchronously on app quit (stopSync).
 //
 // Independent of God Mode's own blocker (src/overnight.js), which only lives
 // for the duration of a run and never keeps the display on.
 //
-// The script path is per-machine, so it lives in config/keepawake.local.json
-// ({ "script": "C:\\...\\Keep Awake.bat" }), never in the repo. No file, no
-// toggle: status() reports available:false and the chip shows a muted hint.
-//
-// Everything that touches the OS (spawn, execFile, fs) is injected so the
-// tests never start a real process.
+// Everything that touches the OS (spawn, execFile, fs, powerSaveBlocker) is
+// injected so the tests never start a real process.
 // ============================================================================
 
 'use strict';
@@ -25,6 +25,7 @@ const { expandHome, rehomePath } = require('./projects');
 
 const CONFIG_FILE = 'keepawake.local.json';
 const KILL_TIMEOUT_MS = 5000;
+const DARWIN_CAFFEINATE_ARGS = Object.freeze(['-dims']);
 // The path is spliced into a cmd.exe command line, so anything cmd would read
 // as syntax is refused outright rather than escaped.
 const CMD_META = /["&|<>^%!\r\n]/;
@@ -54,19 +55,42 @@ function resolveScript(raw, exists, home = os.homedir()) {
 /**
  * @param {{
  *   platform: string,
- *   readConfig: () => unknown,
- *   exists: (p:string) => boolean,
- *   spawn: Function,
- *   execFile: Function,
- *   execFileSync: Function,
+ *   readConfig?: () => unknown,
+ *   exists?: (p:string) => boolean,
+ *   spawn?: Function,
+ *   execFile?: Function,
+ *   execFileSync?: Function,
+ *   powerSaveBlocker?: { start: Function, stop: Function, isStarted?: Function } | null,
  *   onChange?: (status:Object) => void,
  * }} deps
  */
-function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFileSync, onChange = () => {} }) {
+function createKeepAwake({
+  platform,
+  readConfig,
+  exists,
+  spawn,
+  execFile,
+  execFileSync,
+  powerSaveBlocker = null,
+  onChange = () => {},
+}) {
   let child = null;
+  let blockerId = null;
   let lastError = null;
 
+  const hasBlocker = () =>
+    Boolean(
+      powerSaveBlocker &&
+        typeof powerSaveBlocker.start === 'function' &&
+        typeof powerSaveBlocker.stop === 'function',
+    );
+
   function resolve() {
+    if (platform === 'darwin') {
+      if (hasBlocker()) return { ok: true, mode: 'powerSaveBlocker' };
+      if (typeof spawn === 'function') return { ok: true, mode: 'caffeinate' };
+      return { ok: false, reason: 'unsupported' };
+    }
     if (platform !== 'win32') return { ok: false, reason: 'unsupported' };
     try {
       return resolveScript(readConfig(), exists);
@@ -76,10 +100,14 @@ function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFi
     }
   }
 
+  function isOn() {
+    return child !== null || blockerId !== null;
+  }
+
   function status() {
     const resolved = resolve();
     return {
-      on: child !== null,
+      on: isOn(),
       available: resolved.ok,
       reason: resolved.ok ? null : resolved.reason,
       error: lastError,
@@ -90,14 +118,66 @@ function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFi
     onChange(status());
   }
 
+  function attachChild(proc) {
+    child = proc;
+    proc.on('error', (err) => {
+      console.error('[keepawake] process error:', err && err.message);
+      if (child !== proc) return;
+      child = null;
+      lastError = 'spawn-failed';
+      notify();
+    });
+    // Covers both OFF and the child dying on its own (window closed, a
+    // PowerShell error, or caffeinate killed externally), so the switch
+    // never claims a blocker that is gone.
+    proc.on('exit', () => {
+      if (child !== proc) return;
+      child = null;
+      notify();
+    });
+  }
+
+  function startDarwinCaffeinate() {
+    if (typeof spawn !== 'function') {
+      lastError = 'spawn-failed';
+      return status();
+    }
+    let proc;
+    try {
+      proc = spawn('caffeinate', [...DARWIN_CAFFEINATE_ARGS], { stdio: 'ignore' });
+    } catch (err) {
+      lastError = 'spawn-failed';
+      console.error('[keepawake] caffeinate spawn failed:', err && err.message);
+      return status();
+    }
+    attachChild(proc);
+    return status();
+  }
+
   function start() {
-    if (child) return status();
+    if (isOn()) return status();
     const resolved = resolve();
     if (!resolved.ok) {
       lastError = resolved.reason;
       return status();
     }
     lastError = null;
+
+    if (platform === 'darwin') {
+      if (resolved.mode === 'powerSaveBlocker') {
+        try {
+          blockerId = powerSaveBlocker.start('prevent-display-sleep');
+          return status();
+        } catch (err) {
+          console.error('[keepawake] powerSaveBlocker.start failed:', err && err.message);
+          blockerId = null;
+          // Fall back to managed caffeinate if Electron's blocker threw.
+          return startDarwinCaffeinate();
+        }
+      }
+      return startDarwinCaffeinate();
+    }
+
     let proc;
     try {
       // cmd /s /c ""<path>"": /s strips the outer quote pair, the inner pair
@@ -114,28 +194,61 @@ function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFi
       console.error('[keepawake] spawn failed:', err && err.message);
       return status();
     }
-    child = proc;
-    proc.on('error', (err) => {
-      console.error('[keepawake] process error:', err && err.message);
-      if (child !== proc) return;
-      child = null;
-      lastError = 'spawn-failed';
-      notify();
-    });
-    // Covers both OFF and the script dying on its own (window closed, a
-    // PowerShell error), so the switch never claims a blocker that is gone.
-    proc.on('exit', () => {
-      if (child !== proc) return;
-      child = null;
-      notify();
-    });
+    attachChild(proc);
     return status();
   }
 
+  function releaseBlocker() {
+    if (blockerId === null) return false;
+    const id = blockerId;
+    blockerId = null;
+    try {
+      if (typeof powerSaveBlocker.isStarted !== 'function' || powerSaveBlocker.isStarted(id)) {
+        powerSaveBlocker.stop(id);
+      }
+    } catch (err) {
+      console.error('[keepawake] powerSaveBlocker.stop failed:', err && err.message);
+    }
+    return true;
+  }
+
+  function killDarwinChild(proc, sync) {
+    if (typeof proc.kill === 'function') {
+      try {
+        proc.kill('SIGTERM');
+        return;
+      } catch (err) {
+        console.error('[keepawake] caffeinate kill failed:', err && err.message);
+      }
+    }
+    if (!proc.pid) return;
+    if (sync) {
+      if (typeof execFileSync !== 'function') return;
+      try {
+        execFileSync('kill', ['-TERM', String(proc.pid)], {
+          timeout: KILL_TIMEOUT_MS,
+          stdio: 'ignore',
+        });
+      } catch (err) {
+        console.error('[keepawake] kill on quit failed:', err && err.message);
+      }
+      return;
+    }
+    if (typeof execFile !== 'function') return;
+    execFile('kill', ['-TERM', String(proc.pid)], { timeout: KILL_TIMEOUT_MS }, (err) => {
+      if (err) console.error('[keepawake] kill failed:', err.message);
+    });
+  }
+
   function stop() {
+    if (releaseBlocker()) return status();
     const proc = child;
     if (!proc) return status();
     child = null;
+    if (platform === 'darwin') {
+      killDarwinChild(proc, false);
+      return status();
+    }
     // /T takes the PowerShell grandchild with it - killing only cmd.exe would
     // orphan the process that actually holds the power request.
     execFile(
@@ -150,15 +263,18 @@ function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFi
   }
 
   /**
-   * Quit-path variant: blocks until taskkill returns. The async stop() is not
-   * enough on quit - Electron can exit before taskkill runs, and the script
-   * does NOT die with its parent (verified live), so it would keep the
-   * machine awake after LunaCore is gone.
+   * Quit-path variant: synchronously releases the blocker or kills the child
+   * process so no keep-awake script or caffeinate process survives app quit.
    */
   function stopSync() {
+    if (releaseBlocker()) return;
     const proc = child;
     if (!proc) return;
     child = null;
+    if (platform === 'darwin') {
+      killDarwinChild(proc, true);
+      return;
+    }
     try {
       execFileSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
         windowsHide: true,
@@ -177,4 +293,4 @@ function createKeepAwake({ platform, readConfig, exists, spawn, execFile, execFi
   return { status, set, stop, stopSync };
 }
 
-module.exports = { createKeepAwake, resolveScript, CONFIG_FILE };
+module.exports = { createKeepAwake, resolveScript, CONFIG_FILE, DARWIN_CAFFEINATE_ARGS };

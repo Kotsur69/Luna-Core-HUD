@@ -102,6 +102,8 @@ function textBlocks(message) {
  */
 function stripMarkdown(raw) {
   return String(raw || '')
+    // normalize CRLF so Windows and macOS/POSIX transcripts behave identically
+    .replace(/\r\n?/g, '\n')
     // fenced code blocks, including the language tag
     .replace(/```[\s\S]*?```/g, ' ')
     // inline code spans - keep the text inside the backticks
