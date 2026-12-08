@@ -128,6 +128,36 @@ export function formatLoad(load) {
     .join('  ');
 }
 
+/**
+ * Resolves how the GPU telemetry row should render for a sample + host platform.
+ * On macOS (or when the backend reports `{ unsupported: true, reason: 'macos' }`),
+ * the GPU meter (percent, bar, sparkline) is hidden and replaced with a clear
+ * 'not on macOS' note instead of showing zeros or "waiting...".
+ * @param {object|null} sample
+ * @param {string} [platform]
+ * @returns {{ supported: boolean, unsupportedMac: boolean, percent: number|null, noteKey: string|null }}
+ */
+export function gpuDisplayState(sample, platform) {
+  const gpu = sample && sample.gpu;
+  const isMac =
+    (typeof platform === 'string' && platform === 'darwin') ||
+    Boolean(gpu && gpu.unsupported === true && gpu.reason === 'macos') ||
+    (platform === undefined && typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+  if (isMac) {
+    return { supported: false, unsupportedMac: true, percent: null, noteKey: 'telemetry.gpu.macUnsupported' };
+  }
+  if (gpu && gpu.unsupported === true) {
+    return { supported: false, unsupportedMac: false, percent: null, noteKey: 'telemetry.gpu.unsupported' };
+  }
+  const percent = gpu && typeof gpu.percent === 'number' && Number.isFinite(gpu.percent) ? gpu.percent : null;
+  return {
+    supported: true,
+    unsupportedMac: false,
+    percent,
+    noteKey: percent === null ? 'telemetry.waiting' : null,
+  };
+}
+
 /** The most recent sample, or null before the first one lands. */
 function latest() {
   return history.length ? history[history.length - 1] : null;
@@ -213,14 +243,32 @@ function render() {
     }
   );
 
-  // gpu.js stamps this onto the sample from its own slower timer (main.js);
-  // null forever on non-Windows or when the counter cannot be read - the row
-  // just reads "--" rather than claiming a number nobody measured.
-  renderRow(
-    els.gpu,
-    (s) => (s.gpu ? s.gpu.percent : null),
-    (s) => (s && s.gpu ? '' : t('telemetry.waiting'))
-  );
+  // gpu.js stamps this onto the sample from its own slower timer (main.js).
+  // On macOS (no Windows DXGI / nvidia-smi counters), hide the numeric/bar/sparkline
+  // meter and show a clear 'not on macOS' note instead of zeros or "waiting...".
+  const gpuState = gpuDisplayState(latest());
+  if (els.gpu && els.gpu.section) {
+    els.gpu.section.classList.toggle('is-unsupported', !gpuState.supported);
+    if (!gpuState.supported) {
+      els.gpu.section.dataset.level = 'unknown';
+      if (els.gpu.value) {
+        els.gpu.value.textContent = '';
+        els.gpu.value.style.display = 'none';
+      }
+      if (els.gpu.barWrap) els.gpu.barWrap.style.display = 'none';
+      if (els.gpu.spark) els.gpu.spark.style.display = 'none';
+      if (els.gpu.note) els.gpu.note.textContent = gpuState.noteKey ? t(gpuState.noteKey) : '';
+    } else {
+      if (els.gpu.value) els.gpu.value.style.display = '';
+      if (els.gpu.barWrap) els.gpu.barWrap.style.display = '';
+      if (els.gpu.spark) els.gpu.spark.style.display = '';
+      renderRow(
+        els.gpu,
+        (s) => (s.gpu && !s.gpu.unsupported ? s.gpu.percent : null),
+        (s) => (s && s.gpu && !s.gpu.unsupported && typeof s.gpu.percent === 'number' ? '' : t('telemetry.waiting'))
+      );
+    }
+  }
 
   renderFoot();
 }
@@ -259,13 +307,19 @@ defineWidget({
   titleKey: 'telemetry.title',
   template: 'w-telemetry',
   mount(root) {
-    const row = (prefix) => ({
-      section: root.querySelector(`#telem-${prefix}`),
-      value: root.querySelector(`#telem-${prefix}-value`),
-      bar: root.querySelector(`#telem-${prefix}-bar`),
-      note: root.querySelector(`#telem-${prefix}-note`),
-      ticks: buildTicks(root.querySelector(`#telem-${prefix}-spark`)),
-    });
+    const row = (prefix) => {
+      const bar = root.querySelector(`#telem-${prefix}-bar`);
+      const spark = root.querySelector(`#telem-${prefix}-spark`);
+      return {
+        section: root.querySelector(`#telem-${prefix}`),
+        value: root.querySelector(`#telem-${prefix}-value`),
+        bar,
+        barWrap: bar ? bar.parentElement : null,
+        spark,
+        note: root.querySelector(`#telem-${prefix}-note`),
+        ticks: buildTicks(spark),
+      };
+    };
 
     els = {
       root,

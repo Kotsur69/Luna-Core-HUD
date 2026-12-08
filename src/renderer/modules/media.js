@@ -41,22 +41,62 @@ export function truncateLabel(text, max) {
   return `${str.slice(0, Math.max(0, max - 1))}…`;
 }
 
+/**
+ * Pure view-model for the Media Deck now-playing section.
+ * Truthfully reports when no supported player is running (noting Spotify /
+ * Apple Music on macOS) or when an explicit unsupported state is received.
+ * @param {{ title?: string, artist?: string, appId?: string, isPlaying?: boolean, unsupported?: boolean, reason?: string }|null} state
+ * @param {string} [platform]
+ * @returns {{ empty: boolean, title: string, artist: string, emptyKey: string|null, transportDisabled: boolean, skipDisabled: boolean, playIcon: string }}
+ */
+export function mediaInfoView(state, platform) {
+  const isMac =
+    (typeof platform === 'string' && platform === 'darwin') ||
+    (platform === undefined && typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+  if (state && state.unsupported === true) {
+    return {
+      empty: true,
+      title: '',
+      artist: '',
+      emptyKey: state.reason === 'macos' ? 'media.macUnsupported' : 'media.empty',
+      transportDisabled: true,
+      skipDisabled: true,
+      playIcon: '▶',
+    };
+  }
+  if (!state || (!state.title && !state.artist)) {
+    return {
+      empty: true,
+      title: '',
+      artist: '',
+      emptyKey: isMac ? 'media.empty.mac' : 'media.empty',
+      transportDisabled: true,
+      skipDisabled: false,
+      playIcon: '▶',
+    };
+  }
+  return {
+    empty: false,
+    title: truncateLabel(state.title, TITLE_MAX),
+    artist: truncateLabel(state.artist, ARTIST_MAX),
+    emptyKey: null,
+    transportDisabled: false,
+    skipDisabled: false,
+    playIcon: state.isPlaying ? '⏸' : '▶',
+  };
+}
+
 function renderInfo() {
   if (!els) return;
-  if (!latest || (!latest.title && !latest.artist)) {
-    els.title.textContent = '';
-    els.artist.textContent = '';
-    els.empty.textContent = t('media.empty');
-    els.empty.style.display = '';
-    els.playpause.disabled = true;
-    els.playpause.textContent = '▶';
-    return;
-  }
-  els.empty.style.display = 'none';
-  els.title.textContent = truncateLabel(latest.title, TITLE_MAX);
-  els.artist.textContent = truncateLabel(latest.artist, ARTIST_MAX);
-  els.playpause.disabled = false;
-  els.playpause.textContent = latest.isPlaying ? '⏸' : '▶';
+  const view = mediaInfoView(latest);
+  els.title.textContent = view.title;
+  els.artist.textContent = view.artist;
+  els.empty.textContent = view.emptyKey ? t(view.emptyKey) : '';
+  els.empty.style.display = view.empty ? '' : 'none';
+  els.playpause.disabled = view.transportDisabled;
+  els.playpause.textContent = view.playIcon;
+  els.prev.disabled = view.skipDisabled;
+  els.next.disabled = view.skipDisabled;
 }
 
 function renderVolume() {

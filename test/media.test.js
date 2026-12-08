@@ -9,18 +9,25 @@
 
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  sampleMedia,
+  sendTransportCommand,
   parseNowPlaying,
+  parseDarwinRunningPlayers,
+  parseDarwinNowPlaying,
+  parseDarwinVolume,
   parseVolume,
   parseVolumeError,
   getVolume,
   setVolume,
   toggleMute,
 } = require('../src/media.js');
-const { truncateLabel } = require('../src/renderer/modules/media.js');
+const { truncateLabel, mediaInfoView } = require('../src/renderer/modules/media.js');
 
 // ---- parseNowPlaying ------------------------------------------------------------
 
@@ -192,4 +199,169 @@ test('truncateLabel truncates a long label with an ellipsis', () => {
 test('truncateLabel on a non-string input treats it as empty', () => {
   assert.equal(truncateLabel(undefined, 10), '');
   assert.equal(truncateLabel(null, 10), '');
+});
+
+// ---- macOS (darwin) AppleScript media & volume -----------------------------
+
+test('parseDarwinRunningPlayers filters to Spotify and Music allowlist', () => {
+  assert.deepEqual(parseDarwinRunningPlayers('Spotify, Finder, Music\n'), ['Spotify', 'Music']);
+  assert.deepEqual(parseDarwinRunningPlayers('Music'), ['Music']);
+  assert.deepEqual(parseDarwinRunningPlayers(''), []);
+  assert.deepEqual(parseDarwinRunningPlayers('Safari, Terminal'), []);
+});
+
+test('parseDarwinNowPlaying parses playing/paused tracks and rejects stopped/empty', () => {
+  assert.deepEqual(parseDarwinNowPlaying('playing\nNightcall\nKavinsky\n', 'Spotify'), {
+    title: 'Nightcall',
+    artist: 'Kavinsky',
+    appId: 'Spotify',
+    isPlaying: true,
+  });
+  assert.deepEqual(parseDarwinNowPlaying('paused\nTrack\nArtist', 'Music'), {
+    title: 'Track',
+    artist: 'Artist',
+    appId: 'Music',
+    isPlaying: false,
+  });
+  assert.equal(parseDarwinNowPlaying('stopped\nTrack\nArtist', 'Music'), null);
+  assert.equal(parseDarwinNowPlaying('playing\n\n', 'Music'), null);
+  assert.equal(parseDarwinNowPlaying('', 'Music'), null);
+});
+
+test('parseDarwinVolume parses osascript get volume settings output', () => {
+  assert.deepEqual(
+    parseDarwinVolume('output volume:55, input volume:50, alert volume:100, output muted:false\n'),
+    { level: 55, muted: false }
+  );
+  assert.deepEqual(
+    parseDarwinVolume('output volume:0, input volume:50, alert volume:100, output muted:true'),
+    { level: 0, muted: true }
+  );
+  assert.equal(parseDarwinVolume('output volume:missing value, output muted:missing value'), null);
+  assert.equal(parseDarwinVolume(''), null);
+});
+
+test('sampleMedia on darwin returns null truthfully when no supported player is running', async () => {
+  const calls = [];
+  const res = await sampleMedia({
+    platform: 'darwin',
+    execFile: (cmd, args, _opts, cb) => {
+      calls.push({ cmd, args });
+      cb(null, '', '');
+    },
+  });
+  assert.equal(res, null);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'osascript');
+});
+
+test('sampleMedia on darwin prefers the actively playing player across Spotify and Music', async () => {
+  const res = await sampleMedia({
+    platform: 'darwin',
+    execFile: (_cmd, args, _opts, cb) => {
+      const script = args[1] || '';
+      if (script.includes('System Events')) return cb(null, 'Spotify, Music\n', '');
+      if (script.includes('"Spotify"')) return cb(null, 'paused\nOld Song\nBand A\n', '');
+      if (script.includes('"Music"')) return cb(null, 'playing\nLive Track\nBand B\n', '');
+      cb(null, '', '');
+    },
+  });
+  assert.deepEqual(res, { title: 'Live Track', artist: 'Band B', appId: 'Music', isPlaying: true });
+});
+
+test('sampleMedia on darwin handles AppleScript -1728 (no track) gracefully without faking data', async () => {
+  const logs = [];
+  const res = await sampleMedia({
+    platform: 'darwin',
+    log: (m) => logs.push(m),
+    execFile: (_cmd, args, _opts, cb) => {
+      const script = args[1] || '';
+      if (script.includes('System Events')) return cb(null, 'Music\n', '');
+      const err = new Error('execution error: Music got an error: Can’t get current track. (-1728)');
+      err.code = 1;
+      cb(err, '', 'Can’t get current track. (-1728)');
+    },
+  });
+  assert.equal(res, null);
+  assert.deepEqual(logs, []);
+});
+
+test('sendTransportCommand on darwin targets running player and returns false when none running', async () => {
+  const noPlayer = await sendTransportCommand('toggle', {
+    platform: 'darwin',
+    execFile: (_cmd, _args, _opts, cb) => cb(null, '', ''),
+  });
+  assert.equal(noPlayer, false);
+
+  const scripts = [];
+  const ok = await sendTransportCommand('next', {
+    platform: 'darwin',
+    execFile: (_cmd, args, _opts, cb) => {
+      const script = args[1] || '';
+      scripts.push(script);
+      if (script.includes('System Events')) return cb(null, 'Spotify\n', '');
+      cb(null, '', '');
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(scripts[1], 'tell application "Spotify" to next track');
+
+  // Unknown actions are rejected before spawning anything.
+  assert.equal(
+    await sendTransportCommand('explode', {
+      platform: 'darwin',
+      execFile: () => {
+        throw new Error('should not spawn');
+      },
+    }),
+    false
+  );
+});
+
+test('getVolume, setVolume, and toggleMute on darwin invoke osascript with clamped levels', async () => {
+  const calls = [];
+  const execFile = (cmd, args, _opts, cb) => {
+    calls.push({ cmd, args });
+    cb(null, 'output volume:72, input volume:50, alert volume:100, output muted:false\n', '');
+  };
+
+  assert.deepEqual(await getVolume({ platform: 'darwin', execFile }), { level: 72, muted: false });
+  assert.deepEqual(await setVolume(180, { platform: 'darwin', execFile }), { level: 72, muted: false });
+  assert.deepEqual(await toggleMute({ platform: 'darwin', execFile }), { level: 72, muted: false });
+
+  assert.equal(calls[0].cmd, 'osascript');
+  assert.deepEqual(calls[0].args, ['-e', 'get volume settings']);
+  assert.deepEqual(calls[1].args, ['-e', 'set volume output volume 100', '-e', 'get volume settings']);
+  assert.equal(calls[2].args.includes('set volume output muted (not cur)'), true);
+});
+
+test('mediaInfoView renders macOS empty/unsupported notes and i18n keys exist in pl (no diacritics) and en', () => {
+  const macEmpty = mediaInfoView(null, 'darwin');
+  assert.equal(macEmpty.empty, true);
+  assert.equal(macEmpty.emptyKey, 'media.empty.mac');
+  assert.equal(macEmpty.transportDisabled, true);
+
+  const macUnsupported = mediaInfoView({ unsupported: true, reason: 'macos' }, 'darwin');
+  assert.equal(macUnsupported.empty, true);
+  assert.equal(macUnsupported.emptyKey, 'media.macUnsupported');
+  assert.equal(macUnsupported.skipDisabled, true);
+
+  const winEmpty = mediaInfoView(null, 'win32');
+  assert.equal(winEmpty.emptyKey, 'media.empty');
+
+  const playing = mediaInfoView({ title: 'Song', artist: 'Artist', isPlaying: true }, 'darwin');
+  assert.equal(playing.empty, false);
+  assert.equal(playing.playIcon, '⏸');
+
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'i18n.js'), 'utf8');
+  const enIdx = src.indexOf('\n  en: {');
+  assert.ok(enIdx > 0);
+  for (const key of ['media.empty.mac', 'media.macUnsupported']) {
+    const re = new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*(['"])(.+?)\\1`);
+    const plMatch = src.slice(0, enIdx).match(re);
+    const enMatch = src.slice(enIdx).match(re);
+    assert.ok(plMatch, `missing pl key ${key}`);
+    assert.ok(enMatch, `missing en key ${key}`);
+    assert.equal(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(plMatch[2]), false, `Polish key ${key} must not contain diacritics`);
+  }
 });

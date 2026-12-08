@@ -26,23 +26,63 @@ let els = null;
 let state = null; // {muted, available} | null - null = unknown/unavailable
 let busy = false;
 
+/**
+ * Pure view-model for the Devices widget (microphone mute).
+ * Handles macOS explicit `{ unsupported: true, reason: 'macos', available: false }`
+ * state as well as Windows available/unavailable readings.
+ * @param {{ muted?: boolean, available?: boolean, unsupported?: boolean, reason?: string }|null} reading
+ * @param {string} [platform]
+ * @returns {{ available: boolean, unsupportedMac: boolean, muted: boolean, noticeKey: string|null, disableRefresh: boolean }}
+ */
+export function deviceView(reading, platform) {
+  const isMac =
+    (typeof platform === 'string' && platform === 'darwin') ||
+    Boolean(reading && reading.unsupported === true && reading.reason === 'macos') ||
+    (platform === undefined && typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+  if (isMac) {
+    return {
+      available: false,
+      unsupportedMac: true,
+      muted: false,
+      noticeKey: 'dev.macUnsupported',
+      disableRefresh: true,
+    };
+  }
+  if (!reading || reading.unsupported === true || reading.available === false || typeof reading.muted !== 'boolean') {
+    return {
+      available: false,
+      unsupportedMac: false,
+      muted: false,
+      noticeKey: 'dev.unavailable',
+      disableRefresh: false,
+    };
+  }
+  return {
+    available: true,
+    unsupportedMac: false,
+    muted: reading.muted,
+    noticeKey: null,
+    disableRefresh: false,
+  };
+}
+
 function render() {
   if (!els) return;
-  const available = state !== null;
-  els.unavailable.style.display = available ? 'none' : '';
-  els.unavailable.textContent = t('dev.unavailable');
-  els.toggle.disabled = !available || busy;
-  els.refresh.disabled = busy;
-  if (!available) {
+  const view = deviceView(state);
+  els.unavailable.style.display = view.available ? 'none' : '';
+  els.unavailable.textContent = view.noticeKey ? t(view.noticeKey) : '';
+  els.toggle.disabled = !view.available || busy;
+  els.refresh.disabled = view.disableRefresh || busy;
+  if (!view.available) {
     els.micState.textContent = '';
     els.micState.classList.remove('is-muted', 'is-live');
     els.toggle.textContent = '🎙';
     return;
   }
-  els.micState.textContent = state.muted ? t('dev.muted') : t('dev.live');
-  els.micState.classList.toggle('is-muted', state.muted);
-  els.micState.classList.toggle('is-live', !state.muted);
-  els.toggle.textContent = state.muted ? '🔇' : '🎙';
+  els.micState.textContent = view.muted ? t('dev.muted') : t('dev.live');
+  els.micState.classList.toggle('is-muted', view.muted);
+  els.micState.classList.toggle('is-live', !view.muted);
+  els.toggle.textContent = view.muted ? '🔇' : '🎙';
 }
 
 async function query(action) {
