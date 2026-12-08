@@ -10,7 +10,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { hostSnapshot, parseHostPeer, hostsFrom, isOnline, MAX_REPOS, MAX_NAMES } = require('../src/hostsnapshot.js');
+const { hostSnapshot, parseHostPeer, hostsFrom, isOnline, MAX_REPOS, MAX_NAMES, OS_LIST } = require('../src/hostsnapshot.js');
 const { KINDS } = require('../src/cloudsnapshots.js');
 
 const NOW = 1_800_000_000_000;
@@ -130,4 +130,63 @@ test('hostsFrom: one per machine (newest), online first', () => {
     NOW,
   );
   assert.deepEqual(hosts.map((h) => [h.machine, h.online]), [['zeta', true], ['alpha', false]]);
+});
+
+// ---- macOS (darwin) support ------------------------------------------------
+
+test('darwin & win32: switchable hosts round-trip together with no local path leaks', () => {
+  assert.ok(OS_LIST.includes('darwin'));
+  assert.ok(OS_LIST.includes('win32'));
+  const macData = hostSnapshot(
+    {
+      version: '0.42.0',
+      os: 'darwin',
+      isDefault: false,
+      repos: [
+        { id: 'luna', key: 'git:github.com/kotsur69/luna-core-hud', name: 'Luna-Core-HUD', cloned: true, status: 'cloned', path: '/Users/dev/Documents/Repos/Luna-Core-HUD' },
+        { id: 'notes', key: 'local:notes', name: 'notes', cloned: true, status: null, path: '/Users/dev/notes' },
+        { id: 'badkey', key: '/Users/dev/secret', name: 'secret', cloned: true, status: null },
+      ],
+      skills: ['ecc:plan'],
+      commands: ['review'],
+      mcp: ['lunacore'],
+      sessions: [{ id: 's-mac', repoId: 'luna', status: 'working' }],
+    },
+    NOW - 5000,
+  );
+  const winData = hostSnapshot(
+    {
+      version: '0.42.0',
+      os: 'win32',
+      isDefault: true,
+      repos: [
+        { id: 'luna', key: 'git:github.com/kotsur69/luna-core-hud', name: 'Luna-Core-HUD', cloned: true, status: 'cloned', path: 'C:\\Users\\dev\\source\\repos\\Luna-Core-HUD' },
+      ],
+    },
+    NOW - 10000,
+  );
+
+  assert.ok(!JSON.stringify(macData).includes('/Users/dev'));
+  assert.ok(!JSON.stringify(winData).includes('C:\\\\Users'));
+  assert.equal(macData.repos.find((r) => r.id === 'badkey').key, null);
+  assert.equal(macData.repos.find((r) => r.id === 'notes').key, 'local:notes');
+
+  const hosts = hostsFrom(
+    [
+      { machine: 'DESKTOP-PC', data: winData, updatedAt: NOW - 10000 },
+      { machine: 'Dev-MacBook-Pro-local-h1a2b3c', data: macData, updatedAt: NOW - 5000 },
+    ],
+    NOW,
+  );
+  assert.equal(hosts.length, 2);
+  const mac = hosts.find((h) => h.os === 'darwin');
+  const win = hosts.find((h) => h.os === 'win32');
+  assert.ok(mac && win);
+  assert.equal(mac.machine, 'Dev-MacBook-Pro-local-h1a2b3c');
+  assert.equal(mac.online, true);
+  assert.equal(mac.default, false);
+  assert.deepEqual(mac.sessions, [{ id: 's-mac', repoId: 'luna', status: 'working' }]);
+  assert.equal(win.machine, 'DESKTOP-PC');
+  assert.equal(win.online, true);
+  assert.equal(win.default, true);
 });

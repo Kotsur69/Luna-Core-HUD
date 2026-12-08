@@ -16,7 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { createHostRepos, parseRemote, readOwners, validName, removeClonedFolder } = require('../src/hostrepos.js');
+const { createHostRepos, parseRemote, readOwners, readChatDirs, readReposRoot, defaultReposRoot, isInside, validName, removeClonedFolder } = require('../src/hostrepos.js');
 const { createHostDefaultProvider, writeDefault, readDefault } = require('../src/hostdefault.js');
 
 const ROOT = path.join(path.sep === '\\' ? 'C:\\' : '/', 'home', 'host', 'source', 'repos');
@@ -217,4 +217,92 @@ test('host:default: --make-default writes the unit; the provider syncs it', () =
   provider.write([['host:default', { machine: 'PC-2' }]], local);
   assert.equal(readDefault(file), 'PC-2', 'a newer default from another host lands here');
   assert.throws(() => writeDefault(file, 'bad name'));
+});
+
+// ---- macOS (darwin) support ------------------------------------------------
+
+test('darwin & win32: defaultReposRoot and readReposRoot handle POSIX and Windows paths safely', () => {
+  assert.equal(defaultReposRoot({ platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/source/repos');
+  assert.equal(defaultReposRoot({ platform: 'win32', homeDir: 'C:\\Users\\dev' }), 'C:\\Users\\dev\\source\\repos');
+
+  assert.equal(readReposRoot(null, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/source/repos');
+  assert.equal(readReposRoot({ reposRoot: '~/Documents/Repos' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/Documents/Repos');
+  assert.equal(readReposRoot({ reposRoot: '~' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev');
+  assert.equal(readReposRoot({ reposRoot: '/Volumes/Work/Repos' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Volumes/Work/Repos');
+  // Windows drive paths, relative paths, and NUL bytes fall back to defaultReposRoot on darwin.
+  assert.equal(readReposRoot({ reposRoot: 'C:\\Users\\dev\\repos' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/source/repos');
+  assert.equal(readReposRoot({ reposRoot: 'relative/repos' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/source/repos');
+  assert.equal(readReposRoot({ reposRoot: '/Users/dev/\0bad' }, { platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/source/repos');
+
+  // Windows still expands ~\... and accepts drive paths.
+  assert.equal(readReposRoot({ reposRoot: '~\\dev\\repos' }, { platform: 'win32', homeDir: 'C:\\Users\\dev' }), 'C:\\Users\\dev\\dev\\repos');
+  assert.equal(readReposRoot({ reposRoot: 'D:\\Repos' }, { platform: 'win32', homeDir: 'C:\\Users\\dev' }), 'D:\\Repos');
+});
+
+test('darwin: readChatDirs and isInside enforce POSIX path boundaries', () => {
+  assert.deepEqual(
+    readChatDirs(
+      { chatDirs: ['/Users/dev/Documents/Repos', 'C:\\Users\\dev\\repos', 'rel/path', '/bad/\0dir', 42] },
+      { platform: 'darwin' },
+    ),
+    ['/Users/dev/Documents/Repos'],
+  );
+  assert.equal(isInside('/Users/dev/repos', '/Users/dev/repos/luna', false, { platform: 'darwin' }), true);
+  assert.equal(isInside('/Users/dev/repos', '/Users/dev/repos', false, { platform: 'darwin' }), false);
+  assert.equal(isInside('/Users/dev/repos', '/Users/dev/repos', true, { platform: 'darwin' }), true);
+  assert.equal(isInside('/Users/dev/repos', '/Users/dev/repos2/luna', false, { platform: 'darwin' }), false);
+  assert.equal(isInside('/Users/dev/repos', '/Users/dev/other', false, { platform: 'darwin' }), false);
+});
+
+test('darwin: createHostRepos clones into POSIX root with shell:false and Homebrew/local PATH fallbacks', async () => {
+  const present = new Set();
+  const calls = [];
+  const baseEnv = { PATH: '/usr/bin:/bin', HOME: '/Users/dev' };
+  const repos = createHostRepos({
+    platform: 'darwin',
+    homeDir: '/Users/dev',
+    reposRoot: '/Users/dev/Documents/Repos',
+    env: () => baseEnv,
+    execFile: (cmd, args, opts, cb) => {
+      calls.push({ cmd, args, opts });
+      setImmediate(() => {
+        present.add(args[args.length - 1]);
+        cb(null, '', '');
+      });
+    },
+    exists: (p) => present.has(p),
+    mkdir: () => {},
+    claimTarget: (p) => {
+      if (present.has(p)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+      present.add(p);
+    },
+    realpath: (p) => {
+      if (p === '/Users/dev/Documents/Repos' || present.has(p) || p === '/Users/dev/Outside') return p;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    log: () => {},
+  });
+
+  const out = await repos.sync([{ id: 'luna', path: 'C:\\Users\\pc\\source\\repos\\luna-core-hud', remote: 'https://github.com/kotsur69/luna-core-hud' }]);
+  assert.equal(out.get('luna'), 'cloned');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'git');
+  assert.deepEqual(calls[0].args, ['clone', '--', 'https://github.com/kotsur69/luna-core-hud', '/Users/dev/Documents/Repos/luna-core-hud']);
+  assert.equal(calls[0].opts.shell, false);
+  assert.equal(calls[0].opts.env.GIT_TERMINAL_PROMPT, '0');
+  const pathParts = calls[0].opts.env.PATH.split(':');
+  assert.ok(pathParts.includes('/opt/homebrew/bin'));
+  assert.ok(pathParts.includes('/usr/local/bin'));
+  assert.ok(pathParts.includes('/Users/dev/.local/bin'));
+  assert.equal(baseEnv.PATH, '/usr/bin:/bin', 'caller env is not mutated');
+
+  assert.deepEqual(
+    repos.chatDirOf({ id: 'luna', path: 'C:\\Users\\pc\\source\\repos\\luna-core-hud', remote: 'https://github.com/kotsur69/luna-core-hud' }),
+    { dir: '/Users/dev/Documents/Repos/luna-core-hud' },
+  );
+  present.add('/Users/dev/Outside');
+  assert.deepEqual(
+    repos.chatDirOf({ id: 'outside', path: '/Users/dev/Outside' }),
+    { error: 'refused: repo outside the repos root' },
+  );
 });

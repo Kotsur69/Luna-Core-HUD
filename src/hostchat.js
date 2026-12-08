@@ -30,10 +30,13 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const readline = require('readline');
 const { clip, cleanCard, RESULT_BYTES } = require('./hostevents');
 const { scrub } = require('./hostscrub');
+const { defaultShell, killTree: platformKillTree, isValidPid, resolvePlatform } = require('./platform');
+const { resolveLoginShellPath, hydrateProcessPath, macFallbackPaths, mergePathEntries } = require('./shellPath');
 
 const MAX_SESSIONS = 2;
 const MAX_PROMPT = 20000;
@@ -59,20 +62,8 @@ const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 /** A prompt or follow-up the session accepts: non-blank, at most MAX_PROMPT characters. */
 const validPrompt = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_PROMPT;
 
-/**
- * The absolute path of the claude CLI from the absolute PATH entries, never
- * a bare 'claude': on Windows a bare name is looked up in the child's cwd
- * (the repo) before PATH, so a `claude.exe` committed to a cloned repo would
- * run instead of the CLI. A match inside `cwd` is refused. null = not found.
- * On Windows the native `claude.exe` wins over the whole PATH; only when no
- * PATH entry has one is an npm-installed `claude.cmd` shim taken.
- */
-function claudePath(env, cwd, { platform = process.platform, isFile = (f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile() === true } = {}) {
-  const p = platform === 'win32' ? path.win32 : path.posix;
-  const key = Object.keys(env || {}).find((k) => k.toLowerCase() === 'path');
-  const dirs = String((key && env[key]) || '').split(platform === 'win32' ? ';' : ':');
-  const names = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
-  const root = cwd ? p.resolve(cwd) : null;
+/** Filters PATH dirs to safe absolute entries outside `cwd` and searches `names`. */
+function findClaudeInDirs(dirs, names, p, root, isFile, platform) {
   const usable = [];
   for (const dir of dirs) {
     if (!dir || !p.isAbsolute(dir)) continue;
@@ -81,7 +72,8 @@ function claudePath(env, cwd, { platform = process.platform, isFile = (f) => fs.
     const resolved = p.resolve(dir);
     if (root) {
       const rel = p.relative(root, resolved);
-      if (!rel || (!rel.startsWith('..') && !p.isAbsolute(rel))) continue;
+      const outside = rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel);
+      if (!outside) continue;
     }
     usable.push(resolved);
   }
@@ -92,6 +84,67 @@ function claudePath(env, cwd, { platform = process.platform, isFile = (f) => fs.
     }
   }
   return null;
+}
+
+/**
+ * The absolute path of the claude CLI from the absolute PATH entries, never
+ * a bare 'claude': on Windows a bare name is looked up in the child's cwd
+ * (the repo) before PATH, so a `claude.exe` committed to a cloned repo would
+ * run instead of the CLI. A match inside `cwd` is refused. null = not found.
+ * On Windows the native `claude.exe` wins over the whole PATH; only when no
+ * PATH entry has one is an npm-installed `claude.cmd` shim taken.
+ * On macOS (`darwin`), Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`),
+ * `~/.local/bin`, and login-shell PATH entries from `src/shellPath.js` are
+ * searched so GUI-launched hosts find `claude` outside launchd's minimal PATH.
+ */
+function claudePath(
+  env,
+  cwd,
+  {
+    platform = process.platform,
+    isFile = (f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile() === true,
+    homeDir,
+    shell,
+    execFileSync,
+    loginShell = true,
+  } = {},
+) {
+  const targetPlatform = resolvePlatform(platform);
+  const p = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const key = Object.keys(env || {}).find((k) => k.toLowerCase() === 'path');
+  const rawPath = String((key && env[key]) || '');
+  const names = targetPlatform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
+  const root = cwd ? p.resolve(cwd) : null;
+
+  if (targetPlatform === 'darwin') {
+    const resolvedHome =
+      typeof homeDir === 'string' && homeDir.trim()
+        ? homeDir.trim()
+        : (env && typeof env.HOME === 'string' && env.HOME.trim()) || os.homedir();
+    if (execFileSync) {
+      const resolved = resolveLoginShellPath({
+        platform: 'darwin',
+        env: env || {},
+        homeDir: resolvedHome,
+        shell: shell || defaultShell({ platform: 'darwin', env: env || {} }),
+        execFileSync,
+      });
+      return findClaudeInDirs(resolved.path.split(':'), names, p, root, isFile, targetPlatform);
+    }
+    const merged = mergePathEntries([rawPath, ...macFallbackPaths(resolvedHome)], ':');
+    const hit = findClaudeInDirs(merged.split(':'), names, p, root, isFile, targetPlatform);
+    if (hit) return hit;
+    if (loginShell !== false && !homeDir && !shell && process.platform === 'darwin') {
+      const hydrated = hydrateProcessPath();
+      if (hydrated && hydrated.path) {
+        return findClaudeInDirs(hydrated.path.split(':'), names, p, root, isFile, targetPlatform);
+      }
+    }
+    return null;
+  }
+
+  const dirs = rawPath.split(targetPlatform === 'win32' ? ';' : ':');
+  return findClaudeInDirs(dirs, names, p, root, isFile, targetPlatform);
 }
 
 // cmd.exe expands %VAR% (and !VAR! with delayed expansion) even inside quotes,
@@ -121,7 +174,8 @@ function systemRoot(env) {
  * NoDefaultCurrentDirectoryInExePath, so only PATH is searched.
  * null = the shim path or an argument is not safe on a cmd.exe line.
  */
-function claudeLaunch(command, args, env) {
+function claudeLaunch(command, args, env, { platform } = {}) {
+  if (platform && platform !== 'win32') return { file: command, args, verbatim: false, env: {} };
   if (!/\.cmd$/i.test(command)) return { file: command, args, verbatim: false, env: {} };
   if (CMD_UNSAFE_RE.test(command) || !DRIVE_PATH_RE.test(command)) return null;
   if (!args.every((a) => typeof a === 'string' && CMD_ARG_RE.test(a))) return null;
@@ -149,28 +203,65 @@ function withEnv(base, extra) {
 const TASKKILL_TIMEOUT_MS = 10000;
 
 /**
- * Ends a session child with everything it started. On Windows child.kill()
- * ends only the direct child: a cmd.exe wrapper (claudeLaunch) or claude's
- * own tool processes would survive, so the tree goes via the system's
- * taskkill /T /F; if that fails, the direct child is killed anyway.
+ * Ends a session child with everything it started.
+ * - Windows: taskkill /T /F via System32; falls back to child.kill() on failure.
+ * - macOS (`darwin`): delegates to `platform.killTree` (recursive `pgrep -P`
+ *   plus process group / descendant signalling); falls back to child.kill() if
+ *   the tree kill reports failure.
+ * - Other platforms or missing PID: direct child.kill().
  */
-function killTree(child, { platform = process.platform, execFile = require('child_process').execFile, sysRoot = systemRoot(process.env) } = {}) {
+function killTree(
+  child,
+  {
+    platform = process.platform,
+    execFile = require('child_process').execFile,
+    sysRoot = systemRoot(process.env),
+    killImpl,
+    kill,
+    signal,
+    gracePeriodMs,
+    sleepImpl,
+  } = {},
+) {
   const plain = () => {
     try {
-      child.kill();
+      if (child && typeof child.kill === 'function') child.kill();
     } catch {
       // Gone already.
     }
   };
-  if (platform !== 'win32' || !Number.isInteger(child && child.pid)) return plain();
-  try {
-    execFile(path.win32.join(sysRoot, 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS }, (err) => {
-      if (err) plain();
-    });
-  } catch {
-    plain();
+  const targetPlatform = resolvePlatform(platform);
+  if (!child || !isValidPid(child.pid)) return plain();
+  if (targetPlatform === 'win32') {
+    try {
+      execFile(path.win32.join(sysRoot, 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS }, (err) => {
+        if (err) plain();
+      });
+    } catch {
+      plain();
+    }
+    return undefined;
   }
-  return undefined;
+  if (targetPlatform === 'darwin') {
+    return platformKillTree(child.pid, {
+      platform: 'darwin',
+      execFileImpl: execFile,
+      killImpl: killImpl || kill,
+      signal,
+      gracePeriodMs,
+      timeoutMs: TASKKILL_TIMEOUT_MS,
+      sleepImpl,
+    })
+      .then((res) => {
+        if (!res || !res.ok) plain();
+        return res;
+      })
+      .catch(() => {
+        plain();
+        return { ok: false };
+      });
+  }
+  return plain();
 }
 
 /** The approval the phone signed must name the card it showed: what the host emitted, field by field. */
@@ -214,19 +305,20 @@ function chatArgs({ model, mode, sessionId, resume = false }) {
 const userLine = (text) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
 
 /** A file path the phone may see: relative to the repo, else just its name. */
-function shownPath(file, cwd) {
+function shownPath(file, cwd, { platform = process.platform } = {}) {
   if (typeof file !== 'string' || !file) return '';
-  const rel = cwd ? path.relative(cwd, file) : '';
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
-  return path.basename(file);
+  const p = resolvePlatform(platform) === 'win32' ? path.win32 : path.posix;
+  const rel = cwd ? p.relative(cwd, file) : '';
+  if (rel && !rel.startsWith('..') && !p.isAbsolute(rel)) return rel.split(p.sep).join('/');
+  return p.basename(file);
 }
 
 /** What a tool call is about, in one line: the command, the file or the pattern. */
-function toolSummary(name, input, cwd) {
+function toolSummary(name, input, cwd, opts) {
   const i = isObject(input) ? input : {};
   if (typeof i.command === 'string') return i.command;
-  if (typeof i.file_path === 'string') return shownPath(i.file_path, cwd);
-  if (typeof i.notebook_path === 'string') return shownPath(i.notebook_path, cwd);
+  if (typeof i.file_path === 'string') return shownPath(i.file_path, cwd, opts);
+  if (typeof i.notebook_path === 'string') return shownPath(i.notebook_path, cwd, opts);
   if (typeof i.pattern === 'string') return i.pattern;
   if (typeof i.url === 'string') return i.url;
   if (typeof i.description === 'string') return i.description;
@@ -260,7 +352,7 @@ function resultText(content) {
  *    {type: 'cancel', requestId}, {type: 'result', isError, interrupted, usd, turns}]
  * Unknown lines -> [].
  */
-function translate(msg, { cwd = '' } = {}) {
+function translate(msg, { cwd = '', platform = process.platform } = {}) {
   if (!isObject(msg)) return [];
   if (msg.type === 'stream_event') {
     const d = isObject(msg.event) && isObject(msg.event.delta) ? msg.event.delta : null;
@@ -270,7 +362,7 @@ function translate(msg, { cwd = '' } = {}) {
     if (msg.parent_tool_use_id) return []; // a subagent's inner calls stay on the host
     return msg.message.content
       .filter((b) => isObject(b) && b.type === 'tool_use' && typeof b.name === 'string')
-      .map((b) => ({ type: 'tool', id: String(b.id || ''), name: b.name, summary: toolSummary(b.name, b.input, cwd) }));
+      .map((b) => ({ type: 'tool', id: String(b.id || ''), name: b.name, summary: toolSummary(b.name, b.input, cwd, { platform }) }));
   }
   if (msg.type === 'user' && isObject(msg.message) && Array.isArray(msg.message.content)) {
     if (msg.parent_tool_use_id) return [];
@@ -329,12 +421,14 @@ function permissionResponse(requestId, decision, { input, suggestions, message }
  * }} deps
  */
 function createHostChat(deps) {
+  const platform = resolvePlatform(deps.platform);
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const setTimer = deps.setTimer || setTimeout;
   const clearTimer = deps.clearTimer || clearTimeout;
   const log = deps.log || ((l) => console.error(l));
   const maxSessions = deps.maxSessions || MAX_SESSIONS;
-  const resolveClaude = deps.claudePath || ((env, cwd) => claudePath(env, cwd));
-  const kill = deps.killTree || ((child) => killTree(child));
+  const resolveClaude = deps.claudePath || ((env, cwd) => claudePath(env, cwd, { platform }));
+  const kill = deps.killTree || ((child) => killTree(child, { platform }));
   // Callbacks into the host must never throw into a session's teardown.
   const guard = (fn, what) => (...args) => {
     try {
@@ -400,7 +494,7 @@ function createHostChat(deps) {
   }
 
   function onPermission(s, a) {
-    const card = cleanCard({ requestId: a.requestId, tool: a.tool, summary: toolSummary(a.tool, a.input, s.cwd), preview: toolPreview(a.tool, a.input) });
+    const card = cleanCard({ requestId: a.requestId, tool: a.tool, summary: toolSummary(a.tool, a.input, s.cwd, { platform }), preview: toolPreview(a.tool, a.input) });
     const timer = s.approvalTimeoutMs
       ? setTimer(() => answer(s, a.requestId, 'timeout', { message: `No answer from the phone in ${Math.round(s.approvalTimeoutMs / 60000)} min` }), s.approvalTimeoutMs)
       : null;
@@ -432,7 +526,7 @@ function createHostChat(deps) {
     } catch {
       return; // not a protocol line (a warning on stdout)
     }
-    for (const a of translate(msg, { cwd: s.cwd })) {
+    for (const a of translate(msg, { cwd: s.cwd, platform })) {
       if (a.type === 'text') {
         deps.events.text(s.id, a.text);
         for (const fn of listeners) {
@@ -484,12 +578,20 @@ function createHostChat(deps) {
     changed();
   }
 
-  function onExit(s, code) {
+  function onExit(s, code, signal) {
     if (s.cleaned) return;
     if (!s.endRequested) {
-      setStatus(s, 'error', code === 0 ? 'exited' : `exit ${code}`);
+      const reason =
+        code === 0
+          ? 'exited'
+          : code !== null && code !== undefined
+            ? `exit ${code}`
+            : signal
+              ? `signal ${signal}`
+              : 'exit null';
+      setStatus(s, 'error', reason);
       finished(s, 'failed');
-      log(`[hostchat] session ${s.id} exited (${code})`);
+      log(`[hostchat] session ${s.id} exited (${signal && (code === null || code === undefined) ? signal : code})`);
     } else {
       setStatus(s, 'done', 'ended');
     }
@@ -506,7 +608,7 @@ function createHostChat(deps) {
       log('[hostchat] claude not found on PATH');
       return { status: 'failed: no claude' };
     }
-    const how = claudeLaunch(command, chatArgs({ ...opts, sessionId, resume }), env);
+    const how = claudeLaunch(command, chatArgs({ ...opts, sessionId, resume }), env, { platform: deps.platform });
     if (!how) {
       log('[hostchat] claude shim path is not safe for cmd.exe');
       return { status: 'failed: no claude' };
@@ -517,6 +619,7 @@ function createHostChat(deps) {
         cwd,
         env: withEnv(env, how.env),
         stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
         windowsHide: true,
         ...(how.verbatim ? { windowsVerbatimArguments: true } : {}),
       });
@@ -527,7 +630,7 @@ function createHostChat(deps) {
     const s = {
       id: sessionId,
       repoId,
-      name: path.basename(cwd),
+      name: pathMod.basename(cwd),
       cwd,
       child,
       status: null,
@@ -540,6 +643,7 @@ function createHostChat(deps) {
       killTimer: null,
       closeTimer: null,
       exitCode: null,
+      exitSignal: null,
       rl: null,
       stderrTail: '',
       turn: 0,
@@ -567,12 +671,15 @@ function createHostChat(deps) {
     // 'exit' can come before the last stdout lines (the final result) were
     // read; 'close' comes after stdio drained. A grandchild that inherited the
     // pipe can hold 'close' back, so 'exit' arms a fallback.
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       s.exitCode = code;
+      s.exitSignal = signal || null;
       clearTimer(s.closeTimer);
-      s.closeTimer = setTimer(() => onExit(s, code), CLOSE_GRACE_MS);
+      s.closeTimer = setTimer(() => onExit(s, code, s.exitSignal), CLOSE_GRACE_MS);
     });
-    child.on('close', (code) => onExit(s, code === null || code === undefined ? s.exitCode : code));
+    child.on('close', (code, signal) =>
+      onExit(s, code === null || code === undefined ? s.exitCode : code, signal || s.exitSignal),
+    );
     setStatus(s, 'working');
     if (prompt) {
       emit(s, 'prompt', { text: prompt });

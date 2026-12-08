@@ -30,6 +30,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHostLog } = require('./hostlog');
+const { resolvePlatform, defaultShell } = require('./platform');
+const { hydrateProcessPath, resolveLoginShellPath, macFallbackPaths, mergePathEntries } = require('./shellPath');
 
 const HOST_FLAG = '--host';
 const DEFAULT_FLAG = '--make-default';
@@ -164,15 +166,43 @@ function syncedProjects() {
   });
 }
 
-/** The claude CLI's env for host jobs: the session env, ~/.local/bin on PATH (native installer). */
-function jobEnv() {
+/**
+ * The claude CLI's env for host jobs: the session env with CLI directories on
+ * PATH (`~/.local/bin` on Windows/Linux; login-shell PATH + Homebrew +
+ * `~/.local/bin` on macOS via `src/shellPath.js`).
+ * @param {{platform?: string, baseEnv?: object, homeDir?: string, shell?: string, execFileSync?: Function}} [opts]
+ */
+function jobEnv(opts = {}) {
   const { buildSessionEnv } = require('./sessionenv');
-  const env = buildSessionEnv(process.env, {});
-  const binDir = path.join(os.homedir(), '.local', 'bin');
+  const targetPlatform = resolvePlatform(opts);
+  const hasCustom = Boolean(
+    opts && (opts.baseEnv || opts.homeDir || opts.execFileSync || opts.shell || targetPlatform !== process.platform),
+  );
+  const env = buildSessionEnv(opts.baseEnv || process.env, {});
+  const home =
+    typeof opts.homeDir === 'string' && opts.homeDir.trim()
+      ? opts.homeDir.trim()
+      : (targetPlatform === 'darwin' && typeof env.HOME === 'string' && env.HOME.trim()) || os.homedir();
   const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const sep = process.platform === 'win32' ? ';' : ':';
+
+  if (targetPlatform === 'darwin') {
+    const resolvedPath = hasCustom
+      ? resolveLoginShellPath({
+          platform: 'darwin',
+          env,
+          homeDir: home,
+          shell: opts.shell || defaultShell({ platform: 'darwin', env }),
+          execFileSync: opts.execFileSync,
+        }).path
+      : mergePathEntries([hydrateProcessPath().path, env[key] || '', ...macFallbackPaths(home)], ':');
+    return { ...env, [key]: resolvedPath };
+  }
+
+  const p = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const binDir = p.join(home, '.local', 'bin');
+  const sep = targetPlatform === 'win32' ? ';' : ':';
   const parts = (env[key] || '').split(sep);
-  return parts.some((p) => p.toLowerCase() === binDir.toLowerCase()) ? env : { ...env, [key]: binDir + sep + (env[key] || '') };
+  return parts.some((entry) => entry.toLowerCase() === binDir.toLowerCase()) ? env : { ...env, [key]: binDir + sep + (env[key] || '') };
 }
 
 /**
@@ -188,7 +218,7 @@ function agyJobEnv() {
 }
 
 /** The real dependencies of src/hostactions.js in this process. */
-function actionDeps({ cloud, repos, puts, configSync, after }) {
+function actionDeps({ cloud, repos, puts, configSync, after, env = jobEnv }) {
   const { app } = require('electron');
   const { createNews } = require('./missionnews');
   const { loadNews } = require('./missionnewsstore');
@@ -201,7 +231,7 @@ function actionDeps({ cloud, repos, puts, configSync, after }) {
     loadNews,
     runJob,
     model: () => readUiPrefs().missionModel,
-    env: jobEnv,
+    env,
     agyEnv: agyJobEnv,
     lang: () => readUiPrefs().lang,
     snapshots: () => cloud.snapshots,
@@ -232,7 +262,8 @@ function actionDeps({ cloud, repos, puts, configSync, after }) {
  *   memory = the HUD's phone memory inbox (src/hostmemory.js, switch mode only):
  *   without it every memory.* command is refused with needsHud
  */
-function startHost({ electron, machine, makeDefault = false, cloud: given = null, onStop = null, chatTabs = null, onDefaultSet = null, godmode = null, memory = null }) {
+function startHost({ electron, machine, makeDefault = false, cloud: given = null, onStop = null, chatTabs = null, onDefaultSet = null, godmode = null, memory = null, platform: injectedPlatform = process.platform }) {
+  const targetPlatform = resolvePlatform(injectedPlatform);
   const { app, Tray, Menu, shell, dialog, powerSaveBlocker, nativeImage } = electron;
   const { execFile } = require('child_process');
   const paths = require('./paths');
@@ -245,7 +276,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   const { usageSnapshot } = require('./usagesnapshot');
   const { hostSnapshot, HEARTBEAT_MS } = require('./hostsnapshot');
   const { createHostCommands } = require('./hostcommands');
-  const { createHostRepos, readOwners, readChatDirs } = require('./hostrepos');
+  const { createHostRepos, readOwners, readChatDirs, readReposRoot } = require('./hostrepos');
   const { writeDefault, readDefault } = require('./hostdefault');
   const { createHostAuth } = require('./hostauth');
   const { createHostPairing, hasPairedPhone, forgetAll } = require('./hostpairing');
@@ -258,6 +289,10 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   const { needsHudMemoryHandlers } = require('./hostmemory');
   const { spawn } = require('child_process');
   const { randomUUID } = require('crypto');
+
+  // Headless `--host` returns from main.js before the HUD's hydrateProcessPath()
+  // runs, so hydrate macOS login-shell PATH here as well (no-op off darwin).
+  if (targetPlatform === 'darwin' && process.platform === 'darwin') hydrateProcessPath();
 
   paths.ensureUserDir();
   const logFile = path.join(app.getPath('logs'), 'host.log');
@@ -281,7 +316,15 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   };
 
   const hostLocal = () => readJson(paths.local('host.local.json'));
-  const repos = createHostRepos({ execFile, owners: () => readOwners(hostLocal()), chatDirs: () => readChatDirs(hostLocal()) });
+  const hostEnv = () => jobEnv({ platform: targetPlatform });
+  const repos = createHostRepos({
+    execFile,
+    platform: targetPlatform,
+    reposRoot: readReposRoot(hostLocal(), { platform: targetPlatform }),
+    env: hostEnv,
+    owners: () => readOwners(hostLocal()),
+    chatDirs: () => readChatDirs(hostLocal(), { platform: targetPlatform }),
+  });
   const puts = createSnapshotPuts({
     snapshots: () => cloud.snapshots,
     loggedIn: () => cloud.status().loggedIn,
@@ -343,7 +386,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
     const snap = hostSnapshot(
       {
         version: app.getVersion(),
-        os: process.platform,
+        os: targetPlatform,
         isDefault: readDefault(defaultFile) === machine,
         godmode: Boolean(godmode),
         memory: Boolean(memory),
@@ -368,7 +411,8 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
         spawn,
         randomUUID,
         events,
-        env: jobEnv,
+        platform: targetPlatform,
+        env: hostEnv,
         // Only a project of this host's own list, under the repos root or host.local.json
         // chatDirs: the phone sends an id, never a path, and a synced path alone is not trusted.
         repoDir: (repoId) => {
@@ -392,7 +436,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   // ---- signed commands (src/hostactions.js, src/hostchat.js, src/hostgodmode.js, src/hostmemory.js) ----
   const auth = createHostAuth({ host: machine, keysPath, noncesPath: paths.local('host-nonces.local.json'), log: console.error });
   const handlers = {
-    ...createHostActions(actionDeps({ cloud, repos, puts, configSync, after: heartbeat })),
+    ...createHostActions(actionDeps({ cloud, repos, puts, configSync, after: heartbeat, env: hostEnv })),
     ...(chat ? chat.handlers : {}),
     ...(godmode ? godmode.handlers : needsHudHandlers()),
     ...(memory ? memory.handlers : needsHudMemoryHandlers()),
@@ -410,7 +454,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
         client: cloud.client,
         host: machine,
         keysPath,
-        confirm: ({ code, label }) => confirmPairing({ dialog, lang, machine, code, label }),
+        confirm: ({ code, label }) => confirmPairing({ dialog, app, platform: targetPlatform, lang, machine, code, label }),
         onPaired: () => {
           followSetup();
           syncRepos();
@@ -420,14 +464,29 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
     : null;
   let pairingOffered = false;
 
+  function focusHostApp() {
+    if (targetPlatform === 'darwin' && app && typeof app.focus === 'function') {
+      app.focus({ steal: true });
+    }
+  }
+
   function openPairing() {
     if (!pairing || !cloud.status().loggedIn) return;
     pairing.open();
     refreshTray();
-    dialog.showMessageBox({ type: 'info', title: tx('pairHintTitle'), message: tx('pairHint', { machine }), noLink: true }).catch(() => {});
+    focusHostApp();
+    dialog
+      .showMessageBox({
+        type: 'info',
+        title: tx('pairHintTitle'),
+        message: tx('pairHint', { machine }),
+        ...(targetPlatform === 'win32' ? { noLink: true } : {}),
+      })
+      .catch(() => {});
   }
 
   async function forgetPhones() {
+    focusHostApp();
     const { response } = await dialog.showMessageBox({
       type: 'warning',
       title: tx('forgetTitle'),
@@ -435,7 +494,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
       buttons: [tx('forgetConfirm'), tx('cancel')],
       defaultId: 1,
       cancelId: 1,
-      noLink: true,
+      ...(targetPlatform === 'win32' ? { noLink: true } : {}),
     });
     if (response !== 0) return;
     try {
@@ -563,11 +622,11 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
 }
 
 /** The HUD's host switch (src/hostswitch.js) wired to this process. */
-function hudSwitch({ electron, machine, hud }) {
+function hudSwitch({ electron, machine, hud, platform = process.platform }) {
   const { createHostSwitch } = require('./hostswitch');
   return createHostSwitch({
     machine,
-    startHost: (opts) => startHost({ electron, ...opts }),
+    startHost: (opts) => startHost({ electron, platform, ...opts }),
     hud,
     windows: () => electron.BrowserWindow.getAllWindows(),
     // Required on use: boot() runs before any HUD module loads.
@@ -587,9 +646,11 @@ const hostControl = () => hudControl;
  *   hud() = the running HUD's cloud, for a switch into host mode
  * @returns {'host'|'quit'|'hud'}
  */
-function boot({ argv, hud }) {
-  const electron = require('electron');
+function boot({ argv, hud, electron: injectedElectron, hostname, platform: injectedPlatform, startHost: startHostImpl } = {}) {
+  const electron = injectedElectron || require('electron');
   const { app } = electron;
+  const targetPlatform = resolvePlatform(injectedPlatform);
+  const runStartHost = startHostImpl || startHost;
   const { machineName } = require('./missionledgersync');
   const args = parseHostArgs(argv);
   const gotLock = app.requestSingleInstanceLock();
@@ -600,10 +661,10 @@ function boot({ argv, hud }) {
     app.quit();
     return decision;
   }
-  const machine = machineName(os.hostname());
+  const machine = machineName(typeof hostname === 'string' ? hostname : os.hostname());
   // Headless `--host` run; host mode inside the HUD lives in `control`.
   let host = null;
-  const control = hudSwitch({ electron, machine, hud });
+  const control = hudSwitch({ electron, machine, hud, platform: targetPlatform });
   if (decision === 'hud') hudControl = control;
   const mode = () => (host || control.isOn() ? 'host' : decision);
 
@@ -628,8 +689,8 @@ function boot({ argv, hud }) {
     // No window ever opens: closing nothing must not quit, Stop does.
     app.on('window-all-closed', () => {});
     app.whenReady().then(() => {
-      if (process.platform === 'darwin' && app.dock) app.dock.hide();
-      host = startHost({ electron, machine, makeDefault: args.makeDefault });
+      if (targetPlatform === 'darwin' && app.dock && typeof app.dock.hide === 'function') app.dock.hide();
+      host = runStartHost({ electron, machine, makeDefault: args.makeDefault, platform: targetPlatform });
     }).catch((err) => {
       // No window and no tray: holding the lock would block every later --host.
       console.error('[hostmain] host mode failed to start:', err && err.message);
@@ -639,4 +700,4 @@ function boot({ argv, hud }) {
   return decision;
 }
 
-module.exports = { WATCHDOG_FLAG, isWatchdogLaunch, boot, startHost, hostControl, parseHostArgs, decideBoot, decideSecondInstance, trayLabel, skillNames, commandVerifier, actionDeps };
+module.exports = { WATCHDOG_FLAG, isWatchdogLaunch, boot, startHost, hostControl, jobEnv, parseHostArgs, decideBoot, decideSecondInstance, trayLabel, skillNames, commandVerifier, actionDeps };
