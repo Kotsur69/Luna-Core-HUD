@@ -78,7 +78,8 @@ function readReposRoot(raw, { platform = process.platform, homeDir = os.homedir(
   let candidate = trimmed;
   if (candidate === '~') candidate = homeDir;
   else if (candidate.startsWith('~/') || (targetPlatform === 'win32' && candidate.startsWith('~\\'))) {
-    const rest = candidate.slice(2).split(/[\\/]+/).filter(Boolean);
+    const sepRe = targetPlatform === 'win32' ? /[\\/]+/ : /\/+/;
+    const rest = candidate.slice(2).split(sepRe).filter(Boolean);
     candidate = p.join(homeDir, ...rest);
   }
   if (!p.isAbsolute(candidate)) return fallback;
@@ -168,7 +169,7 @@ function createHostRepos({
   env,
   owners = () => [...DEFAULT_OWNERS],
   chatDirs = () => [],
-  realpath = (p) => fs.realpathSync(p),
+  realpath,
   exists = (p) => fs.existsSync(p),
   mkdir = (p) => fs.mkdirSync(p, { recursive: true }),
   claimTarget = (p) => fs.mkdirSync(p),
@@ -177,6 +178,11 @@ function createHostRepos({
 }) {
   const targetPlatform = resolvePlatform(platform);
   const pathMod = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const resolveRealpath =
+    realpath ||
+    (targetPlatform === 'darwin' && typeof fs.realpathSync.native === 'function'
+      ? (p) => fs.realpathSync.native(p)
+      : (p) => fs.realpathSync(p));
   const resolvedRoot = reposRoot || defaultReposRoot({ platform: targetPlatform, homeDir });
   let statuses = new Map(); // project id -> last clone status
   let busy = null;
@@ -271,7 +277,7 @@ function createHostRepos({
 
   const realOrNull = (p) => {
     try {
-      return realpath(p);
+      return resolveRealpath(p);
     } catch {
       return null; // gone or unreadable: it can't contain anything
     }

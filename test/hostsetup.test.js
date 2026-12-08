@@ -112,3 +112,16 @@ test('win32: confirmPairing sets noLink and does not steal app focus', async () 
   assert.equal(focused, 0);
   assert.equal(opts.noLink, true);
 });
+
+test('darwin: confirmPairing handles omitted app and Reject response cleanly', async () => {
+  const dialog = { showMessageBox: async () => ({ response: 1 }) };
+  const ok = await confirmPairing({
+    dialog,
+    platform: 'darwin',
+    lang: 'en',
+    machine: 'Dev-MacBook-Pro',
+    code: '123456',
+    label: 'iPhone',
+  });
+  assert.equal(ok, false);
+});

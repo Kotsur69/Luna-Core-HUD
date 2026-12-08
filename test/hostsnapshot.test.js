@@ -189,4 +189,13 @@ test('darwin & win32: switchable hosts round-trip together with no local path le
   assert.equal(win.machine, 'DESKTOP-PC');
   assert.equal(win.online, true);
   assert.equal(win.default, true);
+
+  // ISO updated_at online/offline boundary and godmode/memory capability flags on darwin.
+  const fullMac = hostSnapshot({ version: '0.42.0', os: 'darwin', godmode: true, memory: true }, NOW - 5000);
+  const onlineMac = parseHostPeer({ machine: 'Mac-HUD', data: fullMac, updated_at: new Date(NOW - 30000).toISOString() }, NOW);
+  const offlineMac = parseHostPeer({ machine: 'Mac-HUD', data: fullMac, updated_at: new Date(NOW - 120000).toISOString() }, NOW);
+  assert.equal(onlineMac.online, true);
+  assert.equal(onlineMac.godmode, true);
+  assert.equal(onlineMac.memory, true);
+  assert.equal(offlineMac.online, false);
 });

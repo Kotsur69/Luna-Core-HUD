@@ -305,4 +305,20 @@ test('darwin: createHostRepos clones into POSIX root with shell:false and Homebr
     repos.chatDirOf({ id: 'outside', path: '/Users/dev/Outside' }),
     { error: 'refused: repo outside the repos root' },
   );
+
+  // Symlink under POSIX root pointing outside is refused once realpath resolves it.
+  present.add('/Users/dev/Documents/Repos/escape');
+  const reposWithEscape = createHostRepos({
+    platform: 'darwin',
+    homeDir: '/Users/dev',
+    reposRoot: '/Users/dev/Documents/Repos',
+    execFile: () => {},
+    exists: (p) => p === '/Users/dev/Documents/Repos/escape',
+    realpath: (p) => (p === '/Users/dev/Documents/Repos/escape' ? '/Users/dev/Outside' : p),
+    log: () => {},
+  });
+  assert.deepEqual(
+    reposWithEscape.chatDirOf({ id: 'escape', path: '/Users/dev/Documents/Repos/escape' }),
+    { error: 'refused: repo outside the repos root' },
+  );
 });

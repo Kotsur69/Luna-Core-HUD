@@ -180,3 +180,35 @@ test('win32: boot does not touch app.dock in headless --host mode', async () => 
   assert.equal(started.platform, 'win32');
   assert.equal(started.machine, 'DESKTOP-PC');
 });
+
+test('darwin: boot handles missing app.dock and quits cleanly if startHost throws', async () => {
+  let quitCount = 0;
+  const fakeElectron = {
+    app: {
+      requestSingleInstanceLock: () => true,
+      on: () => {},
+      whenReady: () => Promise.resolve(),
+      quit: () => { quitCount++; },
+    },
+    BrowserWindow: { getAllWindows: () => [] },
+  };
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const decision = boot({
+      argv: ['/Applications/LunaCore.app/Contents/MacOS/LunaCore', '--host'],
+      hud: () => ({ cloud: null }),
+      electron: fakeElectron,
+      hostname: 'MacBook.local',
+      platform: 'darwin',
+      startHost: () => {
+        throw new Error('startup boom');
+      },
+    });
+    assert.equal(decision, 'host');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(quitCount, 1);
+  } finally {
+    console.error = origError;
+  }
+});

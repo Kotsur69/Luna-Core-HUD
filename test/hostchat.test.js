@@ -737,3 +737,54 @@ test('darwin: createHostChat spawns POSIX claude with shell:false, relative POSI
   assert.deepEqual(notes, [['failed', SID]]);
   assert.deepEqual(host.sessions(), []);
 });
+
+test('darwin: stopAll returns a promise awaiting async killTree so headless shutdown does not orphan claude', async () => {
+  let resolveKill;
+  const killPromise = new Promise((r) => {
+    resolveKill = r;
+  });
+  let killFinished = false;
+  const killedPids = [];
+  const { host } = setup({
+    platform: 'darwin',
+    repoDir: () => '/Users/dev/Documents/Repos/luna',
+    claudePath: () => '/opt/homebrew/bin/claude',
+    spawn: () => {
+      const c = fakeChild();
+      c.pid = 7777;
+      return c;
+    },
+    killTree: (c) => {
+      killedPids.push(c.pid);
+      return killPromise.then(() => {
+        killFinished = true;
+        return { ok: true };
+      });
+    },
+  });
+
+  await host.handlers['chat.start']({ repoId: 'luna', prompt: 'run' });
+  const stopping = host.stopAll();
+  assert.deepEqual(killedPids, [7777]);
+  assert.deepEqual(host.sessions(), []);
+  assert.equal(typeof stopping?.then, 'function');
+  assert.equal(killFinished, false);
+  resolveKill();
+  await stopping;
+  assert.equal(killFinished, true);
+});
+
+test('darwin: claudePath respects loginShell:false even when execFileSync is provided', () => {
+  const hit = chat.claudePath(
+    { PATH: '/usr/bin:/bin' },
+    '/Users/dev/repo',
+    {
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      loginShell: false,
+      execFileSync: () => assert.fail('loginShell:false must not invoke execFileSync'),
+      isFile: (f) => f === '/usr/local/bin/claude',
+    },
+  );
+  assert.equal(hit, '/usr/local/bin/claude');
+});

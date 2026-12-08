@@ -121,7 +121,7 @@ function claudePath(
       typeof homeDir === 'string' && homeDir.trim()
         ? homeDir.trim()
         : (env && typeof env.HOME === 'string' && env.HOME.trim()) || os.homedir();
-    if (execFileSync) {
+    if (execFileSync && loginShell !== false) {
       const resolved = resolveLoginShellPath({
         platform: 'darwin',
         env: env || {},
@@ -810,14 +810,17 @@ function createHostChat(deps) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    /** Host stop: every child ends, every timer and listener goes. */
+    /** Host stop: every child ends, every timer and listener goes. Returns a promise when async tree kills run. */
     stopAll() {
+      const pending = [];
       for (const s of [...live.values()]) {
         endSession(s);
-        kill(s.child);
+        const res = kill(s.child);
+        if (res && typeof res.then === 'function') pending.push(res);
         cleanup(s);
       }
       listeners.clear();
+      return pending.length ? Promise.allSettled(pending) : undefined;
     },
   };
 }

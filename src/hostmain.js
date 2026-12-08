@@ -42,6 +42,7 @@ const USAGE_PUT_EVERY_MS = 5 * 60 * 1000;
 const LOGIN_CHECK_MS = 5000;
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const STOP_QUIT_TIMEOUT_MS = 2000;
 
 // ---- pure parts (test/hostmain.test.js) ------------------------------------
 
@@ -607,15 +608,31 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
     if (commands) commands.stop();
     if (detachTabs) detachTabs();
     if (detachGodmode) detachGodmode();
-    if (chat) chat.stopAll();
+    const stoppingChat = chat ? chat.stopAll() : null;
     if (pairing) pairing.close();
     if (usageWatcher) usageWatcher.stop();
     if (configSync) configSync.stop();
     if (powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker);
     if (tray) tray.destroy();
     tray = null;
-    if (onStop) onStop();
-    else app.quit();
+    if (onStop) {
+      onStop();
+      return;
+    }
+    if (stoppingChat && typeof stoppingChat.then === 'function') {
+      let quitCalled = false;
+      const finishQuit = () => {
+        if (quitCalled) return;
+        quitCalled = true;
+        clearTimeout(quitTimer);
+        app.quit();
+      };
+      const quitTimer = setTimeout(finishQuit, STOP_QUIT_TIMEOUT_MS);
+      if (typeof quitTimer.unref === 'function') quitTimer.unref();
+      stoppingChat.then(finishQuit, finishQuit);
+      return;
+    }
+    app.quit();
   }
 
   return { stop, setDefault };
