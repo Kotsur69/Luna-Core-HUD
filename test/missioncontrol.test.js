@@ -278,6 +278,57 @@ test('runJob on Claude: lean jobs leave MCP_CONNECTION_NONBLOCKING untouched and
   assert.equal(seen.stdinArg, undefined);
 });
 
+// A failover setup-token has no claude.ai connector scope (verified live
+// 2026-12-08: under it a headless job lists no Gmail tools at all), so a
+// connector job must run on the stored `claude auth login` instead.
+const tokenExec = (stdout, seen = {}) => (file, args, opts, cb) => {
+  seen.opts = opts;
+  setImmediate(() => cb(null, stdout, ''));
+  return { stdin: { on: () => {}, end: () => {} } };
+};
+const INJECTED = { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', LUNACORE_CLAUDE_ACCOUNT: 'acc1' };
+const OK_OUT = JSON.stringify({ result: '{"a":1}', num_turns: 3 });
+
+test('runJob on Claude: a connector job drops the account-injected setup-token, without mutating env', async () => {
+  const seen = {};
+  const callerEnv = { ...INJECTED };
+  await runner.runJob({ prompt: 'scan', model: 'haiku', allowed: mail.PREVIEW_TOOLS, env: callerEnv, exec: tokenExec(OK_OUT, seen) });
+  assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in seen.opts.env, false);
+  assert.equal('LUNACORE_CLAUDE_ACCOUNT' in seen.opts.env, false);
+  assert.equal(seen.opts.env.PATH, '/bin');
+  assert.deepEqual(callerEnv, INJECTED);
+});
+
+test('runJob on Claude: the token is dropped case-insensitively (Windows env keys)', async () => {
+  const seen = {};
+  const env = { Path: '/bin', claude_code_oauth_token: 't', Lunacore_Claude_Account: 'acc1' };
+  await runner.runJob({ prompt: 'scan', model: 'haiku', allowed: mail.PREVIEW_TOOLS, env, exec: tokenExec(OK_OUT, seen) });
+  assert.deepEqual(Object.keys(seen.opts.env).sort(), ['MCP_CONNECTION_NONBLOCKING', 'Path']);
+});
+
+test('runJob on Claude: a token the env chose itself (no account marker) is kept', async () => {
+  const seen = {};
+  const env = { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'own' };
+  await runner.runJob({ prompt: 'scan', model: 'haiku', allowed: mail.PREVIEW_TOOLS, env, exec: tokenExec(OK_OUT, seen) });
+  assert.equal(seen.opts.env.CLAUDE_CODE_OAUTH_TOKEN, 'own');
+});
+
+test('runJob on Claude: a lean job keeps the injected token (it needs no connector)', async () => {
+  const seen = {};
+  await runner.runJob({ prompt: 'parse', model: 'haiku', lean: true, env: INJECTED, exec: tokenExec(OK_OUT, seen) });
+  assert.equal(seen.opts.env, INJECTED);
+});
+
+test('runJob on Claude: a connector job answering prose in one turn is no-connector, later turns stay bad-json', async () => {
+  const run = (out, extra = {}) =>
+    runner.runJob({ prompt: 'scan', model: 'haiku', allowed: mail.PREVIEW_TOOLS, env: {}, exec: tokenExec(out), ...extra });
+  const prose = (turns) => JSON.stringify({ result: 'I do not have Gmail tools.', num_turns: turns, total_cost_usd: 0.0006 });
+  assert.deepEqual(await run(prose(1)), { ok: false, reason: 'no-connector', costUsd: 0.0006 });
+  assert.deepEqual(await run(prose(4)), { ok: false, reason: 'bad-json', costUsd: 0.0006 });
+  // A lean job has no connector to miss.
+  assert.deepEqual(await run(prose(1), { lean: true, allowed: [] }), { ok: false, reason: 'bad-json', costUsd: 0.0006 });
+});
+
 // ---- unwrapJobOutput -----------------------------------------------------------
 
 test('unwrapJobOutput tolerates a code fence and reports cost', () => {
