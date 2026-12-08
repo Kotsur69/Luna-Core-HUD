@@ -744,7 +744,7 @@ function apiErrorAt(text) {
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const LIMIT_TEXT = /hit your .*limit|usage limit|limit reached/i;
-const RESET_TEXT = /resets\s+(?:([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i;
+const RESET_TEXT = /(?:resets|continue automatically at)\s+(?:([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i;
 
 /**
  * Epoch ms of the reset time in a limit message ("resets 12:10pm (Europe/
@@ -775,6 +775,21 @@ function parseResetAt(text, now = Date.now()) {
   return at.getTime();
 }
 
+/**
+ * Claude Code 2.1.339+ grace-allowance wall: when the limit hits mid-turn the
+ * CLI lets the turn wrap up, then writes only this system entry ("Usage limit
+ * reached · set to continue automatically at 2:50pm"). The 429 API-error entry
+ * follows only on the NEXT request, so without this the tab sat on the limit
+ * until someone typed. The "[Usage limit reached; a short grace allowance ...]"
+ * user note before it is deliberately not a limit: the grace turn must finish.
+ * @param {object} obj parsed transcript entry
+ * @returns {boolean}
+ */
+function isLimitNoticeEntry(obj) {
+  return Boolean(obj && obj.type === 'system' && obj.subtype === 'informational'
+    && typeof obj.content === 'string' && LIMIT_TEXT.test(obj.content));
+}
+
 /** All the text of an entry's message content, whatever its shape. */
 function entryText(obj) {
   const content = obj && obj.message && obj.message.content;
@@ -803,16 +818,17 @@ function usageLimitFrom(text, now = Date.now(), since = null) {
   let found = null;
   for (const raw of String(text || '').split('\n')) {
     const line = raw.trim();
-    if (!line || (!line.includes('isApiErrorMessage') && !line.includes('<synthetic>'))) continue;
+    if (!line || (!line.includes('isApiErrorMessage') && !line.includes('<synthetic>') && !line.includes('"informational"'))) continue;
     try {
       const obj = JSON.parse(line);
-      if (!isApiErrorEntry(obj)) continue;
+      const notice = isLimitNoticeEntry(obj);
+      if (!notice && !isApiErrorEntry(obj)) continue;
       if (Number.isFinite(since)) {
         const at = Date.parse(obj.timestamp);
         if (!Number.isFinite(at) || at < since) continue;
       }
-      const body = entryText(obj);
-      if (obj.apiErrorStatus !== 429 && !LIMIT_TEXT.test(body)) continue;
+      const body = notice ? obj.content : entryText(obj);
+      if (!notice && obj.apiErrorStatus !== 429 && !LIMIT_TEXT.test(body)) continue;
       found = { resetsAt: parseResetAt(body, now) };
     } catch {
       /* incomplete line - skip */
@@ -1213,7 +1229,9 @@ class TranscriptWatcher {
         // A usage-limit wall is written as an API error too, but must not be
         // treated as a drop - see usageLimitFrom().
         const errored = hasApiError(complete);
-        const limit = errored ? usageLimitFrom(complete) : null;
+        // Not gated on `errored`: CLI 2.1.339+ writes the wall as a system
+        // notice with no API-error entry (see isLimitNoticeEntry()).
+        const limit = usageLimitFrom(complete);
         if (limit && this.onUsageLimit) {
           this.onUsageLimit(limit);
         } else if (errored && authFailureFrom(complete)) {
@@ -1225,7 +1243,7 @@ class TranscriptWatcher {
       } else if (this.onAuthFailure && this.startedAt > 0 && authFailureFrom(complete, this.startedAt)) {
         // A token rejected on the very first turn (same reason as the limit below).
         this.onAuthFailure();
-      } else if (this.onUsageLimit && this.startedAt > 0 && hasApiError(complete)) {
+      } else if (this.onUsageLimit && this.startedAt > 0) {
         // A limit on the very first turn: the CLI writes the brief and the
         // limit banner within a second, so the watcher's first read of a
         // fresh transcript already holds both and the history rule above
