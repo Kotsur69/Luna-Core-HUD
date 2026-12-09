@@ -178,7 +178,7 @@ test('mission IPC on agy: lean jobs get the agy env, the picker offers agy', asy
   });
   const cfg = await h.invoke('mission:config');
   assert.equal(cfg.model, 'agy');
-  assert.deepEqual(cfg.models, runner.JOB_MODELS);
+  assert.deepEqual(cfg.models.map((m) => m.id), runner.JOB_MODELS);
   assert.equal((await h.invoke('mission:cal-parse', 'meeting Saturday 9am')).ok, true);
   assert.equal(calls[0].model, 'agy');
   assert.equal(calls[0].lean, true);

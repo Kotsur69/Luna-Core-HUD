@@ -25,7 +25,7 @@
 const { runJob, JOB_MODELS, DEFAULT_MISSION_MODEL } = require('./missionrunner');
 const { choiceOf, reportModelChoices, parseChoice } = require('./reportmodel');
 const { sharedAgyModels } = require('./agymodels');
-const { AGY_MODEL } = require('./claudeModels');
+const { isAgyModel } = require('./workerModels');
 const { loadMissionConfig } = require('./missionconfig');
 const mail = require('./missionmail');
 const { createGcal } = require('./gcal');
@@ -146,10 +146,12 @@ function registerMissionIpc({
     openExternal(url);
   };
 
-  // agy is a valid pick: runJob runs the lean jobs on it and refuses the mail ones.
+  // agy and its 'agy:<id>' variants are valid picks: runJob runs the lean jobs
+  // on them and refuses the mail ones. A variant is checked by shape here;
+  // execAgy checks its id against the live `agy models` list before it runs.
   const model = () => {
     const m = getModel();
-    return JOB_MODELS.includes(m) ? m : DEFAULT_MISSION_MODEL;
+    return JOB_MODELS.includes(m) || isAgyModel(m) ? m : DEFAULT_MISSION_MODEL;
   };
 
   /** Runs `fn` under the per-kind busy guard; always resolves. */
@@ -180,7 +182,7 @@ function registerMissionIpc({
 
   const job = (kind, prompt, opts) => {
     const m = model();
-    const agyEnv = m === AGY_MODEL ? getAgyEnv() : null;
+    const agyEnv = isAgyModel(m) ? getAgyEnv() : null;
     return run({ prompt, model: m, env: getEnv(), agyEnv, timeoutMs: TIMEOUTS[kind], ...opts });
   };
 
@@ -188,7 +190,8 @@ function registerMissionIpc({
     const { calendar } = loadMissionConfig();
     return {
       model: model(),
-      models: JOB_MODELS,
+      // [{id, name}]: the Claude models, plain agy and the cached `agy models` list.
+      models: reportModelChoices(agyModels),
       categories: calendar.categories,
       days: calendar.days,
       // Trackday events default to the trackday calendar in quick add.
@@ -200,11 +203,20 @@ function registerMissionIpc({
   ipcMain.handle('mission:mail-preview', () =>
     guarded('preview', async () => {
       const { mail: rules } = loadMissionConfig();
+      // A new scan retires the old preview: if this one fails, Apply has nothing
+      // stale to act on.
+      lastPreview = null;
       const res = await job('preview', mail.buildMailPreviewPrompt(rules, localIsoNow()), {
         allowed: mail.PREVIEW_TOOLS,
       });
       if (!res.ok) return res;
-      lastPreview = mail.parseMailPreview(res.answer);
+      const preview = mail.parseMailPreview(res.answer);
+      if (!preview) {
+        // The prompt asks for no `error` field: one means the model had no Gmail tools.
+        const toolError = res.answer && typeof res.answer.error === 'string';
+        return { ok: false, reason: toolError ? 'no-connector' : 'bad-json', costUsd: res.costUsd };
+      }
+      lastPreview = preview;
       lastPreviewAt = Date.now();
       return { ok: true, preview: lastPreview, costUsd: res.costUsd };
     })

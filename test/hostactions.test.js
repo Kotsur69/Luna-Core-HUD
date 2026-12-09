@@ -89,6 +89,14 @@ test('news.scan on agy: the job gets the agy env, a Claude pick never asks for i
   assert.equal(asked, 1, 'asked only for the agy job');
 });
 
+test('news.scan on an agy variant gets the agy env too', async () => {
+  const agyEnv = { AGY_PROFILE: 'agy-test' };
+  const { handlers, calls } = fakes({ model: () => 'agy:gemini-x', agyEnv: () => agyEnv });
+  await handlers['news.scan']({});
+  assert.equal(calls.jobs[0].model, 'agy:gemini-x');
+  assert.equal(calls.jobs[0].agyEnv, agyEnv);
+});
+
 test('news.scan on agy without an agy profile fails the row, never runs on claude', async () => {
   const { runJob } = require('../src/missionrunner');
   const spawns = [];

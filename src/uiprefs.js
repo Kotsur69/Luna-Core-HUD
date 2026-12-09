@@ -29,7 +29,7 @@ const fs = require('fs');
 const paths = require('./paths');
 const { EFFORTS, isEffort } = require('./efforts');
 const { CLAUDE_MODELS, AGY_MODEL } = require('./claudeModels');
-const { WORKER_MODELS, isWorkerModel } = require('./workerModels');
+const { WORKER_MODELS, isWorkerModel, agyModelIdOf } = require('./workerModels');
 const { normalizeWorkers, workersPrefOf } = require('./orchestraWorkers');
 const { normalizePool, runsOnOf } = require('./workerPool');
 const { EMERGENCY_EFFORTS, EMERGENCY_STEP } = require('./orchestraRescue');
@@ -149,6 +149,18 @@ function workerEffortOf(raw) {
 // parsing are cheap, high-volume chores. agy runs the lean jobs only; the
 // runner refuses the mail ones on it with a reason.
 const MISSION_MODELS = ['haiku', 'sonnet', 'opus', AGY_MODEL];
+
+/**
+ * A stored missionModel: one of MISSION_MODELS or a well-formed 'agy:<id>'
+ * variant (shape only - execAgy checks the id against the live `agy models`
+ * list before it runs), else null.
+ * @param {unknown} raw
+ * @returns {string|null}
+ */
+function missionModelOf(raw) {
+  if (MISSION_MODELS.includes(raw)) return raw;
+  return agyModelIdOf(raw) !== null ? raw : null;
+}
 // Slice 5: what a settled run does with its pushed branches (default PRs,
 // Mati 2026-10-06). Allowed tools (idea #5) are worker --allowedTools rules
 // added from the run board's evidence; the shape check keeps them safe inside
@@ -834,7 +846,7 @@ function readUiPrefs() {
       // Missing key => disabled (prefs file written before this option existed).
       askUseLocalModel:
         typeof obj.askUseLocalModel === 'boolean' ? obj.askUseLocalModel : DEFAULTS.askUseLocalModel,
-      missionModel: MISSION_MODELS.includes(obj.missionModel) ? obj.missionModel : DEFAULTS.missionModel,
+      missionModel: missionModelOf(obj.missionModel) || DEFAULTS.missionModel,
       // Missing key => disabled (prefs file written before this option existed).
       autoProceedArmed:
         typeof obj.autoProceedArmed === 'boolean' ? obj.autoProceedArmed : DEFAULTS.autoProceedArmed,
@@ -927,7 +939,7 @@ function writeUiPrefs(partial) {
     if (partial && typeof partial.askUseLocalModel === 'boolean') {
       next.askUseLocalModel = partial.askUseLocalModel;
     }
-    if (partial && MISSION_MODELS.includes(partial.missionModel)) {
+    if (partial && missionModelOf(partial.missionModel)) {
       next.missionModel = partial.missionModel;
     }
     if (partial && typeof partial.notificationsEnabled === 'boolean') {
@@ -1119,6 +1131,7 @@ module.exports = {
   cleanRailedRegions,
   cleanCustomLayouts,
   MISSION_MODELS,
+  missionModelOf,
   ORCHESTRA_WORKER_MODELS,
   modelPoolPrefOf,
   agyPlannerModelOf,

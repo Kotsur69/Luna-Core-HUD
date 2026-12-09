@@ -11,6 +11,7 @@
 'use strict';
 
 import { t } from './util.js';
+import { agyModelLabel } from '../../workerModels.js';
 
 const ERROR_KEYS = {
   'no-claude': 'mc.err.noClaude',
@@ -71,18 +72,30 @@ export function costSuffix(costUsd) {
   return typeof costUsd === 'number' ? ` · $${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}` : '';
 }
 
+/** A picker entry: main sends {id, name}; a bare id string is also accepted. */
+function modelEntry(m) {
+  if (m && typeof m === 'object') return { id: String(m.id), name: String(m.name || m.id) };
+  const id = String(m);
+  return { id, name: agyModelLabel(id) || MODEL_LABELS[id] || id.charAt(0).toUpperCase() + id.slice(1) };
+}
+
 /**
- * Fills a <select> with the allowed models and persists a change to the
- * missionModel pref. Main re-checks the value, so this is convenience only.
+ * Fills a <select> with the allowed models (Claude models, agy and the live
+ * `agy models` variants) and persists a change to the missionModel pref.
+ * Main re-checks the value, so this is convenience only. A stored variant
+ * that is no longer on the list still shows as its id, so the select never
+ * silently displays another model than the one main runs.
  * @param {HTMLSelectElement} select
- * @param {{model:string, models:string[]}} config
+ * @param {{model:string, models:Array<{id:string, name:string}|string>}} config
  */
 export function bindModelSelect(select, config) {
+  const entries = (Array.isArray(config.models) ? config.models : []).map(modelEntry);
+  if (config.model && !entries.some((e) => e.id === config.model)) entries.push(modelEntry(config.model));
   select.replaceChildren(
-    ...config.models.map((m) => {
+    ...entries.map((e) => {
       const opt = document.createElement('option');
-      opt.value = m;
-      opt.textContent = MODEL_LABELS[m] || m.charAt(0).toUpperCase() + m.slice(1);
+      opt.value = e.id;
+      opt.textContent = e.name;
       return opt;
     })
   );
