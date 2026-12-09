@@ -14,7 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { createCloudSync, PAGE, BATCH, SCOPES, MEMORY_SCOPE } = require('../src/cloudsync.js');
+const { createCloudSync, PAGE, BATCH, SCOPES, MEMORY_SCOPE, REFUSED_RETRY_MS } = require('../src/cloudsync.js');
 
 /** In-memory sync_units with the same newest-wins rule as the SQL function. */
 function fakeServer() {
@@ -23,6 +23,8 @@ function fakeServer() {
   const calls = { pulls: 0, pushes: [] };
   let failPush = false;
   let failPull = false;
+  // A unit the server refuses (the sync_units check): the whole call fails with 400.
+  let refuse = () => false;
 
   function select(scope, cursor, limit) {
     calls.pulls++;
@@ -55,6 +57,7 @@ function fakeServer() {
       calls.pushes.push(args);
       if (failPush) return { data: null, error: { message: 'offline' } };
       if (args.p_units.length > 500) return { data: null, error: { message: 'too many' } };
+      if (args.p_units.some(refuse)) return { data: null, error: { code: '23514', message: 'violates check constraint' }, status: 400 };
       for (const x of args.p_units) {
         const id = `${args.p_scope}|${x.k}`;
         const cur = rows.get(id);
@@ -70,6 +73,7 @@ function fakeServer() {
     rows,
     setFailPush: (v) => (failPush = v),
     setFailPull: (v) => (failPull = v),
+    setRefuse: (fn) => (refuse = fn),
     /** A row written by another machine. */
     put: (scope, key, value, u, machine = 'OTHER', d = null) =>
       rows.set(`${scope}|${key}`, { scope, key, value, u, deleted_at: d, machine, rev: ++rev }),
@@ -154,6 +158,90 @@ test('a failed push keeps the units pending and the error visible; the next run 
   assert.equal((await cloud.syncNow()).ok, true);
   assert.equal(cloud.status().pending, 0);
   assert.equal(cloud.status().error, null);
+});
+
+test('a unit the server refuses does not block the rest of the batch or the scopes after it', async () => {
+  const { server, cloud } = setup();
+  await cloud.syncNow();
+  server.setRefuse((x) => x.k === 'e:big');
+  const units = [{ k: 'e:a', v: { id: 'a' }, u: 5 }, { k: 'e:big', v: { id: 'big' }, u: 6 }, { k: 'e:c', v: { id: 'c' }, u: 7 }];
+  cloud.published('life', lifeDoc(units));
+  cloud.published('todos', { 'local:home': { items: [{ text: 'milk', done: false, at: 9, u: 9 }], gone: {} } });
+
+  const res = await cloud.syncNow();
+
+  assert.equal(res.ok, true);
+  assert.ok(server.rows.has('life|e:a') && server.rows.has('life|e:c'));
+  assert.ok(!server.rows.has('life|e:big'));
+  assert.ok([...server.rows.keys()].some((k) => k.startsWith('todos|')), 'the scope after the refused unit still goes out');
+  const st = cloud.status();
+  assert.deepEqual(st.refused, ['life/e:big']);
+  assert.equal(st.error, 'push-refused');
+  assert.equal(st.pending, 0);
+});
+
+test('a refused unit is not sent again until it changes; once accepted it clears', async () => {
+  const { server, cloud } = setup();
+  await cloud.syncNow();
+  server.setRefuse((x) => x.k === 'e:big' && x.u === 6);
+  cloud.published('life', lifeDoc([{ k: 'e:big', v: { id: 'big' }, u: 6 }]));
+  await cloud.syncNow();
+  const sent = server.calls.pushes.length;
+
+  await cloud.syncNow();
+  assert.equal(server.calls.pushes.length, sent, 'the same refused stamp is not retried every run');
+
+  cloud.published('life', lifeDoc([{ k: 'e:big', v: { id: 'smaller' }, u: 8 }]));
+  await cloud.syncNow();
+  assert.equal(server.rows.get('life|e:big').u, 8);
+  assert.deepEqual(cloud.status().refused, []);
+  assert.equal(cloud.status().error, null);
+});
+
+test('a refused unit is tried again after REFUSED_RETRY_MS (the server limit may have been raised)', async () => {
+  const server = fakeServer();
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lc-cloud-')), 'cloud-sync.local.json');
+  let clock = 1000;
+  const cloud = createCloudSync({ client: server.client, machine: 'DESK', stateFile, now: () => clock });
+  await cloud.syncNow();
+  server.setRefuse((x) => x.k === 'e:big');
+  cloud.published('life', lifeDoc([{ k: 'e:big', v: { id: 'big' }, u: 6 }]));
+  await cloud.syncNow();
+  assert.deepEqual(cloud.status().refused, ['life/e:big']);
+
+  server.setRefuse(() => false); // the migration went live
+  clock += REFUSED_RETRY_MS - 1;
+  await cloud.syncNow();
+  assert.ok(!server.rows.has('life|e:big'), 'not before the retry time');
+  clock += 1;
+  await cloud.syncNow();
+  assert.ok(server.rows.has('life|e:big'));
+  assert.deepEqual(cloud.status().refused, []);
+});
+
+test('a refused unit that is no longer published stops being reported', async () => {
+  const { server, cloud } = setup();
+  await cloud.syncNow();
+  server.setRefuse((x) => x.k === 'e:big');
+  cloud.published('life', lifeDoc([{ k: 'e:big', v: { id: 'big' }, u: 6 }]));
+  await cloud.syncNow();
+  cloud.published('life', lifeDoc([]));
+  await cloud.syncNow();
+  assert.deepEqual(cloud.status().refused, []);
+  assert.equal(cloud.status().error, null);
+});
+
+test('an offline push (no refusal status) still fails the run and keeps everything pending', async () => {
+  const { server, cloud } = setup();
+  await cloud.syncNow();
+  cloud.published('life', lifeDoc([{ k: 'e:a', v: { id: 'a' }, u: 5 }, { k: 'e:b', v: { id: 'b' }, u: 6 }]));
+  server.setFailPush(true);
+  const pushesBefore = server.calls.pushes.length;
+
+  assert.equal((await cloud.syncNow()).ok, false);
+  assert.equal(server.calls.pushes.length, pushesBefore + 1, 'no splitting when the server did not refuse the data');
+  assert.equal(cloud.status().pending, 2);
+  assert.deepEqual(cloud.status().refused, []);
 });
 
 test('a failed pull keeps the cursor; peers stay null until a pull worked', async () => {

@@ -37,6 +37,7 @@ const REASONS = new Set([
   'denied',
   'pull-failed',
   'push-failed',
+  'push-refused',
   'rate-limited',
   'bad-machine',
   'own-machine',

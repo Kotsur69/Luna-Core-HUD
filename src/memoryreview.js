@@ -142,15 +142,28 @@ function anchorsOf(body) {
 function missingAnchors(record, root) {
   if (!root) return [];
   const base = path.resolve(root);
-  return anchorsOf(record.body).filter((anchor) => {
+  const anchors = anchorsOf(record.body);
+  if (!anchors.length) return [];
+  const topEntries = topLevelNames(base);
+  return anchors.filter((anchor) => {
     const segments = anchor.split('/');
     const file = path.resolve(base, ...segments);
     // anchorsOf() lets no `..` through; this is the second lock on the same door.
     if (!file.startsWith(base + path.sep)) return false;
     // A path whose top folder is not in this repository names something else:
     // another repository, a path inside node_modules, a folder of the user's.
-    return fs.existsSync(path.join(base, segments[0])) && !fs.existsSync(file);
+    // Compared by exact name: on Windows a Unity `Assets/` would otherwise match this repo's `assets/`.
+    return topEntries.has(segments[0]) && !fs.existsSync(file);
   });
+}
+
+/** The exact names of a folder's entries; an unreadable folder has none (nothing is flagged). */
+function topLevelNames(dir) {
+  try {
+    return new Set(fs.readdirSync(dir));
+  } catch {
+    return new Set();
+  }
 }
 
 /**

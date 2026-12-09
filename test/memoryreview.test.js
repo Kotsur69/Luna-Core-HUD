@@ -123,6 +123,15 @@ test('a named file that is gone is missing; without a repository nothing is chec
   assert.deepEqual(missingAnchors(record, null), []);
 });
 
+test('a top folder that matches only in another case names another repository', (t) => {
+  const { root } = setup(t);
+  fs.mkdirSync(path.join(root, 'assets'), { recursive: true });
+  // `Assets/` is a Unity project's folder; on Windows it would resolve to this repo's `assets/`.
+  const record = rec('a', { body: 'Loads `Assets/BladeBullet/Dev_Sandbox.unity` and `assets/gone.png`.' });
+
+  assert.deepEqual(missingAnchors(record, root), ['assets/gone.png']);
+});
+
 // ---- the review list ------------------------------------------------------------
 
 test('a deliberately broken memory is flagged: its file is gone', (t) => {
