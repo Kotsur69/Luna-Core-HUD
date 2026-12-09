@@ -23,7 +23,7 @@
 
 const { parseRemote } = require('./hostrepos');
 const { buildNewsPrompt, parseNewsSummary, newsSnapshot } = require('./missionnews');
-const { AGY_MODEL } = require('./claudeModels');
+const { isAgyModel } = require('./workerModels');
 
 const NEWS_TIMEOUT_MS = 180000;
 const LANGS = ['pl', 'en'];
@@ -74,7 +74,7 @@ function createHostActions(deps) {
     const lang = LANGS.includes(deps.lang && deps.lang()) ? deps.lang() : 'pl';
     const model = deps.model();
     // The pref may be agy: the job then runs in the agy profile's env (none: runJob refuses).
-    const agyEnv = model === AGY_MODEL && typeof deps.agyEnv === 'function' ? deps.agyEnv() : null;
+    const agyEnv = isAgyModel(model) && typeof deps.agyEnv === 'function' ? deps.agyEnv() : null;
     const res = await deps.runJob({ prompt: buildNewsPrompt(sections, lang), model, env: deps.env(), agyEnv, timeoutMs: NEWS_TIMEOUT_MS, lean: true });
     if (!res.ok) throw new Error(`news job: ${res.reason}`);
     const { briefing, summaries } = parseNewsSummary(res.answer, sections);

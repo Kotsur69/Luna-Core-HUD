@@ -30,6 +30,8 @@ const THREAD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_ITEMS_PER_BUCKET = 100;
 const MAX_FIELD_CHARS = 200;
 const MAX_SUMMARY_CHARS = 600;
+/** The bucket lists a preview answer must carry at least one of. */
+const BUCKETS = ['trash', 'flag', 'needsCall'];
 
 /** Enforces the "only in:inbox" rule even if the config query forgot it. */
 function inboxQuery(query) {
@@ -116,10 +118,15 @@ function rows(list, noteKey, seen) {
  * Validates the preview answer. A thread appears in at most one bucket, and
  * the precedence is flag > needsCall > trash: when the model contradicts
  * itself, the thread ends up in the SAFER bucket.
- * @returns {{summary:string, trash:object[], flag:object[], needsCall:object[]}}
+ * An answer with none of the three bucket lists is null, not an empty inbox:
+ * a model without its Gmail tools can answer with a JSON error object, which
+ * must surface as a failure rather than as "nothing to clean".
+ * @returns {{summary:string, trash:object[], flag:object[], needsCall:object[]}|null}
  */
 function parseMailPreview(answer) {
-  const a = answer && typeof answer === 'object' ? answer : {};
+  if (!answer || typeof answer !== 'object') return null;
+  const a = answer;
+  if (!BUCKETS.some((key) => Array.isArray(a[key]))) return null;
   const seen = new Set();
   const flag = rows(a.flag, 'reason', seen);
   const needsCall = rows(a.needsCall, null, seen);
