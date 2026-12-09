@@ -24,6 +24,28 @@ let preview = null;
 let selected = new Set();
 let els = null;
 let confirmTimer = null;
+// The inbox's own Gmail grant (used on agy): null until main answers.
+let inboxGrant = null;
+
+const isAgyPick = (id) => id === 'agy' || (typeof id === 'string' && id.startsWith('agy:'));
+
+/** Connect is offered only on an agy model whose Gmail grant is missing. */
+function renderConnect() {
+  if (!els) return;
+  els.connect.hidden = !(isAgyPick(els.model.value) && inboxGrant && !inboxGrant.connected);
+}
+
+async function connectGmail() {
+  els.connect.disabled = true;
+  setStatus(els.status, t('mc.mail.connecting'));
+  const res = await window.lunacore.missionGmailInboxConnect().catch(ipcFailed);
+  if (res.ok && res.gmailInbox) inboxGrant = res.gmailInbox;
+  if (!els) return;
+  els.connect.disabled = false;
+  if (res.ok) setStatus(els.status, t('mc.mail.connected', { email: (inboxGrant && inboxGrant.email) || '' }));
+  else setStatus(els.status, errorText(res.reason), true);
+  renderConnect();
+}
 
 function rowText(row) {
   const wrap = document.createElement('span');
@@ -118,11 +140,12 @@ function render() {
     bucket('mc.mail.trash', preview.trash, checkRow),
     bucket('mc.mail.needsCall', preview.needsCall, checkRow),
   ].filter(Boolean);
-  // Sender and subject come from the model, not from Gmail headers: say so,
-  // so a mislabelled row is checked in Gmail rather than trusted.
+  // On a connector scan sender and subject come from the model, not from Gmail
+  // headers: say so, so a mislabelled row is checked in Gmail rather than
+  // trusted. A Gmail API scan (agy) shows Gmail's own headers.
   const note = document.createElement('p');
   note.className = 'hint';
-  note.textContent = t('mc.mail.modelNote');
+  note.textContent = t(preview.source === 'gmail-api' ? 'mc.mail.apiNote' : 'mc.mail.modelNote');
   els.results.append(note);
   if (preview.summary) {
     const p = document.createElement('p');
@@ -154,9 +177,14 @@ async function scan() {
     preview = res.preview;
     selected = new Set(preview.trash.map((r) => r.threadId));
   }
+  // A grant main found missing or revoked offers Connect again.
+  if (!res.ok && /^gmail-(inbox-)?not-connected$|^gmail-auth$|^gmail-scope$/.test(String(res.reason))) {
+    inboxGrant = { ...(inboxGrant || {}), connected: false };
+  }
   if (!els) return;
   els.scan.disabled = false;
   els.apply.disabled = false;
+  renderConnect();
   if (!res.ok) {
     setStatus(els.status, errorText(res.reason) + costSuffix(res.costUsd), true);
     renderApply();
@@ -211,17 +239,23 @@ defineWidget({
       status: root.querySelector('#mc-mail-status'),
       results: root.querySelector('#mc-mail-results'),
       apply: root.querySelector('#mc-mail-apply'),
+      connect: root.querySelector('#mc-mail-connect'),
     };
     window.lunacore
       .getMissionConfig()
       .then((config) => {
-        if (els) bindModelSelect(els.model, config);
+        inboxGrant = config.gmailInbox || null;
+        if (!els) return;
+        bindModelSelect(els.model, config);
+        renderConnect();
       })
       .catch(() => {
         // No config -> leave the select empty; main falls back to haiku.
       });
     els.scan.addEventListener('click', scan);
     els.apply.addEventListener('click', apply);
+    els.connect.addEventListener('click', connectGmail);
+    els.model.addEventListener('change', renderConnect);
     if (!preview) setStatus(els.status, t('mc.mail.idle'));
     render();
     return () => {

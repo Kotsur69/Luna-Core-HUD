@@ -150,10 +150,11 @@ test('runJob on agy: failures become typed reasons', async () => {
 });
 
 /** registerMissionIpc over a fake ipcMain with model `model` and the given run. */
-function agyHarness({ model = 'agy', run, agyEnv = AGY_ENV } = {}) {
+function agyHarness({ model = 'agy', run, agyEnv = AGY_ENV, gmailInbox = fakeInbox({ connected: false }) } = {}) {
   const handlers = new Map();
   const asked = [];
   registerMissionIpc({
+    gmailInbox,
     gcal: fakeGcal(),
     github: fakeGithub(),
     ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: () => {} },
@@ -186,10 +187,46 @@ test('mission IPC on agy: lean jobs get the agy env, the picker offers agy', asy
   assert.equal(calls[0].env, CLAUDE_ENV);
 });
 
-test('mission IPC on agy: a mail scan is refused with a reason, never run on claude', async () => {
+/** Gmail inbox stand-in (src/gmailinbox.js): canned threads, records trash calls. */
+function fakeInbox({ connected = true, threads = [], failTrash = new Set(), listError = null } = {}) {
+  const trashed = [];
+  const lists = [];
+  return {
+    trashed,
+    lists,
+    status: () => ({ configured: true, connected, email: connected ? 'me@example.com' : null }),
+    connect: async () => {
+      connected = true;
+    },
+    disconnect: async () => {
+      connected = false;
+    },
+    listInbox: async (req) => {
+      lists.push(req);
+      if (listError) throw listError;
+      return threads;
+    },
+    trashThread: async (id) => {
+      if (failTrash.has(id)) {
+        const err = new Error('boom');
+        err.reason = 'gmail-gone';
+        throw err;
+      }
+      trashed.push(id);
+    },
+  };
+}
+
+const THREADS = [
+  { threadId: 't1', from: 'Shop <news@shop.example>', subject: 'Sale!', date: 'd', snippet: 's', messages: 1 },
+  { threadId: 't2', from: 'Bank <x@bank.example>', subject: 'Statement', date: 'd', snippet: 's', messages: 1 },
+  { threadId: 't3', from: 'Friend <f@x.example>', subject: 'Hi', date: 'd', snippet: 's', messages: 2 },
+];
+
+test('mission IPC on agy: a mail scan without the Gmail grant is refused, never run on claude', async () => {
   const f = fakeExec(() => [null, '{}', '']);
   const h = agyHarness({ run: (job) => runner.runJob({ ...job, exec: f.exec }) });
-  assert.deepEqual(await h.invoke('mission:mail-preview'), { ok: false, reason: 'agy-needs-claude' });
+  assert.deepEqual(await h.invoke('mission:mail-preview'), { ok: false, reason: 'gmail-inbox-not-connected' });
   assert.equal(f.spawns.length, 0);
   const noProfile = agyHarness({ agyEnv: null, run: (job) => runner.runJob({ ...job, exec: f.exec }) });
   assert.deepEqual(await noProfile.invoke('mission:cal-parse', 'lunch at noon'), { ok: false, reason: 'no-agy-profile' });
@@ -717,4 +754,92 @@ test('cal-update is rate-limited: a second save within a second is refused', asy
   assert.equal((await h.invoke('mission:cal-update', { id: 'e1', draft: EDIT })).ok, true);
   assert.deepEqual(await h.invoke('mission:cal-update', { id: 'e2', draft: EDIT }), { ok: false, reason: 'rate-limited' });
   assert.equal(h.updates.length, 1);
+});
+
+test('mission IPC on agy: scan reads Gmail itself, agy only sorts in a lean job', async () => {
+  const inbox = fakeInbox({ threads: THREADS });
+  const calls = [];
+  const h = agyHarness({
+    gmailInbox: inbox,
+    run: async (job) => {
+      calls.push(job);
+      return {
+        ok: true,
+        // t2 in trash AND flag: flag wins; 'evil' is not a scanned id; t3 left out -> needsCall.
+        answer: { summary: 'ok', trash: [{ threadId: 't1', rule: 'promo' }, { threadId: 't2', rule: 'x' }, { threadId: 'evil', rule: 'x' }], flag: [{ threadId: 't2', reason: 'bank' }], needsCall: [] },
+        costUsd: null,
+      };
+    },
+  });
+  const res = await h.invoke('mission:mail-preview');
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].lean, true);
+  assert.equal(calls[0].allowed, undefined);
+  assert.equal(calls[0].agyEnv, AGY_ENV);
+  assert.match(calls[0].prompt, /"threadId":"t1"/);
+  assert.equal(res.preview.source, 'gmail-api');
+  assert.deepEqual(res.preview.trash.map((r) => r.threadId), ['t1']);
+  // Sender and subject are Gmail's, not the model's.
+  assert.equal(res.preview.trash[0].from, 'Shop <news@shop.example>');
+  assert.deepEqual(res.preview.flag.map((r) => r.threadId), ['t2']);
+  assert.deepEqual(res.preview.needsCall.map((r) => r.threadId), ['t3']);
+
+  // Apply goes through the API, no model call, and only previewed ids.
+  const applied = await h.invoke('mission:mail-apply', ['t1', 't2', 'evil', 't3']);
+  assert.deepEqual(applied, { ok: true, trashed: ['t1', 't3'], failed: [], costUsd: null });
+  assert.deepEqual(inbox.trashed, ['t1', 't3']);
+  assert.equal(calls.length, 1);
+  // A second Apply cannot re-trash.
+  assert.equal((await h.invoke('mission:mail-apply', ['t1'])).reason, 'nothing-approved');
+});
+
+test('previewFromClassification demotes a keep-sender from trash to needsCall', () => {
+  const answer = { summary: '', trash: [{ threadId: 't1', rule: 'r' }, { threadId: 't2', rule: 'r' }], flag: [], needsCall: [] };
+  const p = mail.previewFromClassification(answer, THREADS, ['BANK.example', '  ']);
+  assert.deepEqual(p.trash.map((r) => r.threadId), ['t1']);
+  assert.deepEqual(p.needsCall.map((r) => r.threadId), ['t2', 't3']);
+  assert.equal(p.needsCall[0].rule, undefined);
+});
+
+test('mission IPC on agy: empty inbox needs no model call; API errors keep their reason', async () => {
+  const calls = [];
+  const empty = agyHarness({ gmailInbox: fakeInbox(), run: async (job) => calls.push(job) });
+  const res = await empty.invoke('mission:mail-preview');
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.preview.trash, []);
+  assert.equal(calls.length, 0);
+
+  const err = new Error('off');
+  err.reason = 'gmail-api-disabled';
+  const off = agyHarness({ gmailInbox: fakeInbox({ listError: err }), run: async (job) => calls.push(job) });
+  assert.deepEqual(await off.invoke('mission:mail-preview'), { ok: false, reason: 'gmail-api-disabled' });
+  assert.equal(calls.length, 0);
+});
+
+test('mission IPC on agy: a failed trash is reported, the rest still go', async () => {
+  const inbox = fakeInbox({ threads: THREADS, failTrash: new Set(['t3']) });
+  const h = agyHarness({
+    gmailInbox: inbox,
+    run: async () => ({ ok: true, answer: { summary: '', trash: [{ threadId: 't1', rule: 'r' }, { threadId: 't3', rule: 'r' }], flag: [], needsCall: [] }, costUsd: null }),
+  });
+  await h.invoke('mission:mail-preview');
+  const res = await h.invoke('mission:mail-apply', ['t1', 't3']);
+  assert.deepEqual(res, { ok: true, trashed: ['t1'], failed: [{ threadId: 't3', error: 'gmail-gone' }], costUsd: null });
+});
+
+test('mission IPC: gmail inbox connect / disconnect report the grant; disconnect drops an API preview', async () => {
+  const inbox = fakeInbox({ connected: false, threads: THREADS });
+  const h = agyHarness({
+    gmailInbox: inbox,
+    run: async () => ({ ok: true, answer: { summary: '', trash: [{ threadId: 't1', rule: 'r' }], flag: [], needsCall: [] }, costUsd: null }),
+  });
+  assert.equal((await h.invoke('mission:config')).gmailInbox.connected, false);
+  const c = await h.invoke('mission:gmail-inbox-connect');
+  assert.equal(c.ok, true);
+  assert.equal(c.gmailInbox.connected, true);
+  assert.equal((await h.invoke('mission:mail-preview')).ok, true);
+  const d = await h.invoke('mission:gmail-inbox-disconnect');
+  assert.equal(d.gmailInbox.connected, false);
+  assert.equal((await h.invoke('mission:mail-apply', ['t1'])).reason, 'nothing-approved');
 });
