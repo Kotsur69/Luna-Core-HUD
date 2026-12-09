@@ -37,8 +37,12 @@ const MEMORY_SCOPE = 'memory';
 const PAGE = 1000;
 /** push_units refuses more than 500 units per call. */
 const BATCH = 500;
+/** PostgREST answers with these when the server refuses the data itself: retrying the same unit can't help (mobile/src/outbox.js). */
+const REFUSED_STATUS = new Set([400, 409, 413]);
 /** A runaway pull (a bug, a hostile server) stops here instead of looping. */
 const MAX_PAGES = 100;
+/** A unit the server refused is sent again after this long (the size limit may have been raised). */
+const REFUSED_RETRY_MS = 60 * 60 * 1000;
 const COLUMNS = 'key,value,u,deleted_at,rev,machine';
 
 // configsync.js publishes the same {units, gone} body as lifesync.js, for
@@ -93,6 +97,8 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
   let lastSync = null;
   let error = null;
   let queue = Promise.resolve();
+  // scope -> {key: {u: stamp the server refused, at: when}}; memory only, so a restart tries once more.
+  let refused = {};
 
   function save() {
     const tmp = stateFile.replace(/(\.local)?\.json$/, '.tmp.local.json');
@@ -122,19 +128,55 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
     return foreign;
   }
 
-  async function push(scope, alive) {
-    const todo = rows.unpushed(units[scope] || [], state[scope].pushed);
-    for (let i = 0; i < todo.length; i += BATCH) {
-      const batch = todo.slice(i, i + BATCH);
-      const { error: err } = await client.rpc('push_units', { p_scope: scope, p_machine: machine, p_units: batch });
-      alive();
-      if (err) throw new Error('push-failed', { cause: err });
+  /** The units still to send: unpushed, minus the ones refused at this same stamp within REFUSED_RETRY_MS. */
+  function toSend(scope) {
+    const held = refused[scope] || {};
+    const t = now();
+    // Retried after REFUSED_RETRY_MS: the server limit may have been raised meanwhile.
+    const holds = (x) => Boolean(held[x.k]) && held[x.k].u >= x.u && t - held[x.k].at < REFUSED_RETRY_MS;
+    return rows.unpushed(units[scope] || [], state[scope].pushed).filter((x) => !holds(x));
+  }
+
+  /**
+   * One push_units call. When the server refuses the data itself (a unit over
+   * the sync_units size check), the batch is halved until the refused unit is
+   * alone, like the phone's send(): one bad unit never blocks the rest.
+   */
+  async function send(scope, batch, alive) {
+    const { error: err, status } = await client.rpc('push_units', { p_scope: scope, p_machine: machine, p_units: batch });
+    alive();
+    if (!err) {
       const pushed = { ...state[scope].pushed };
       for (const x of batch) pushed[x.k] = Math.max(pushed[x.k] || 0, x.u);
       state = { ...state, [scope]: { ...state[scope], pushed } };
       save();
+      return;
     }
+    if (!REFUSED_STATUS.has(status)) throw new Error('push-failed', { cause: err });
+    if (batch.length > 1) {
+      const half = Math.ceil(batch.length / 2);
+      await send(scope, batch.slice(0, half), alive);
+      await send(scope, batch.slice(half), alive);
+      return;
+    }
+    const [unit] = batch;
+    refused = { ...refused, [scope]: { ...(refused[scope] || {}), [unit.k]: { u: unit.u, at: now() } } };
+    console.error(`[cloudsync] server refused ${scope}/${unit.k}:`, (err && err.code) || status, (err && err.message) || '');
   }
+
+  async function push(scope, alive) {
+    const todo = toSend(scope);
+    for (let i = 0; i < todo.length; i += BATCH) await send(scope, todo.slice(i, i + BATCH), alive);
+    // A refused unit that has since been pushed (changed and accepted), or is
+    // no longer published at all, is no longer refused.
+    const pushed = state[scope].pushed;
+    const live = new Set((units[scope] || []).map((x) => x.k));
+    const held = Object.entries(refused[scope] || {}).filter(([k, r]) => live.has(k) && !((pushed[k] || 0) >= r.u));
+    refused = { ...refused, [scope]: Object.fromEntries(held) };
+  }
+
+  /** Every refused unit as `<scope>/<key>`, sorted. */
+  const refusedKeys = () => scopes.flatMap((s) => Object.keys(refused[s] || {}).map((k) => `${s}/${k}`)).sort();
 
   /** @param {number} mine the generation syncNow() was called in */
   async function run(mine) {
@@ -150,13 +192,14 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
         state = emptyState(scopes);
         units = {};
         ready = false;
+        refused = {};
       }
       const news = [];
       for (const scope of scopes) if (await pull(scope, alive)) news.push(scope);
       ready = true;
       for (const scope of scopes) await push(scope, alive);
       lastSync = now();
-      error = null;
+      error = refusedKeys().length ? 'push-refused' : null;
       news.forEach((scope) => onPulled(scope));
       return { ok: true };
     } catch (err) {
@@ -186,8 +229,8 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
       units = { ...units, [scope]: UNITS_OF[scope](doc) };
     },
     status() {
-      const pending = scopes.reduce((n, s) => n + rows.unpushed(units[s] || [], state[s].pushed).length, 0);
-      return { ready, lastSync, pending, error };
+      const pending = scopes.reduce((n, s) => n + toSend(s).length, 0);
+      return { ready, lastSync, pending, error, refused: refusedKeys() };
     },
     /** Logout: the state belongs to the user that is gone. */
     reset() {
@@ -198,6 +241,7 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
       ready = false;
       lastSync = null;
       error = null;
+      refused = {};
       fs.rmSync(stateFile, { force: true });
     },
   };
@@ -361,4 +405,4 @@ function startCloud({ machine, legacyMachine }) {
   };
 }
 
-module.exports = { createCloudSync, startCloud, SCOPES, MEMORY_SCOPE, PAGE, BATCH };
+module.exports = { createCloudSync, startCloud, SCOPES, MEMORY_SCOPE, PAGE, BATCH, REFUSED_RETRY_MS };
