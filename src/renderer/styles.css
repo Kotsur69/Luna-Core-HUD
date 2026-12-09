@@ -5476,7 +5476,20 @@ section.orchestra__planrun {
 .mem-search__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .mem-search__hit { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1); border: 1px solid var(--edge-glow); border-radius: 6px; }
 .mem-search__body { margin: 0; word-break: break-word; }
-.mem-inbox__reason { max-width: 9rem; }
+/* Same dark picker as .profile-select: an opaque --bg-panel-2 so Chromium paints
+   the open list dark too, instead of the system light popup. */
+.mem-inbox__reason {
+  max-width: 9rem;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-w) solid var(--edge);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--text);
+  font: inherit;
+}
+.mem-inbox__reason option { background-color: var(--bg-panel-2); color: var(--text); }
+.mem-inbox__reason:focus-visible { outline: 2px solid var(--edge-glow); outline-offset: 1px; }
 /* Controls for a phone-started session's tab (modules/hostchatcontrols.js). */
 /* Phone session chip (modules/hostchatcontrols.js): reuses .hub-chip for the
    accent, the open glow and the badge. Dim until a phone session is live. */
@@ -6356,7 +6369,11 @@ section.orchestra__planrun {
 @media (prefers-reduced-motion: reduce) { .mem-inbox__tab { transition: none; } }
 /* The memory window's "All memories" list, scan and conflicts (memorybrain.js). */
 .mem-brain__bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
-.mem-brain__select { min-height: 32px; padding: var(--space-2) var(--space-3); border: var(--border-w) solid var(--edge); border-radius: var(--radius-sm); background: var(--panel, transparent); color: var(--text); font: inherit; }
+.mem-brain__select { min-height: 32px; padding: var(--space-2) var(--space-3); border: var(--border-w) solid var(--edge); border-radius: var(--radius-sm); background: var(--bg-panel-2); color: var(--text); font: inherit; }
+/* Opaque like .profile-select, so the open list is dark too (no system light popup). */
+.mem-brain__select option,
+select.mem-inbox__input option { background-color: var(--bg-panel-2); color: var(--text); }
+select.mem-inbox__input { background: var(--bg-panel-2); }
 .mem-brain__select:focus-visible { outline: 2px solid var(--edge-glow); outline-offset: 1px; }
 .mem-brain__status { margin: var(--space-3) 0 0; min-height: 1.2em; }
 .mem-brain__side { margin-top: var(--space-3); padding-left: var(--space-3); border-left: 2px solid var(--edge); }
