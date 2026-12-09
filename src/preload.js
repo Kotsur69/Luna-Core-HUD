@@ -351,6 +351,10 @@ contextBridge.exposeInMainWorld('lunacore', {
   missionMailPreview: () => ipcRenderer.invoke('mission:mail-preview'),
   /** Trashes the given thread ids (recoverable 30 days). Promise<{ok, trashed, failed, costUsd} | {ok:false, reason}>. */
   missionMailApply: (threadIds) => ipcRenderer.invoke('mission:mail-apply', threadIds),
+  /** Browser consent for the inbox cleanup's own Gmail grant (gmail.modify), used on agy. Promise<{ok, gmailInbox} | {ok:false, reason}>. */
+  missionGmailInboxConnect: () => ipcRenderer.invoke('mission:gmail-inbox-connect'),
+  /** Revokes that grant. Promise<{ok, gmailInbox} | {ok:false, reason}>. */
+  missionGmailInboxDisconnect: () => ipcRenderer.invoke('mission:gmail-inbox-disconnect'),
   /** Google Calendar API (no model). No arg: next N days; {month:'YYYY-MM'}: that month. Promise<{ok, events} | {ok:false, reason}>. */
   missionCalAgenda: (req) => ipcRenderer.invoke('mission:cal-agenda', req),
   /** Natural language -> event draft. Promise<{ok, draft, costUsd} | {ok:false, reason}>. */

@@ -28,6 +28,7 @@ const { sharedAgyModels } = require('./agymodels');
 const { isAgyModel } = require('./workerModels');
 const { loadMissionConfig } = require('./missionconfig');
 const mail = require('./missionmail');
+const { createGmailInbox } = require('./gmailinbox');
 const { createGcal } = require('./gcal');
 const { createWeather } = require('./missionweather');
 const { createGithub } = require('./missiongithub');
@@ -91,12 +92,33 @@ const BRIEF_GAP_MS = 60 * 1000;
 
 const TIMEOUTS = { preview: 300000, apply: 180000, parse: 60000, news: 180000, describe: 90000 };
 
+/** A GmailError keeps its typed reason; anything else is logged and made generic. */
+function gmailFailure(err) {
+  if (err && typeof err.reason === 'string' && (err.reason.startsWith('gmail-') || err.reason === 'rate-limited')) {
+    return { ok: false, reason: err.reason };
+  }
+  console.error('[mission] gmail inbox failed:', err && err.message);
+  return { ok: false, reason: 'gmail-failed' };
+}
+
+/** The inbox grant's status for the widget; a broken token store reads as not connected. */
+function inboxStatus(gmailInbox) {
+  try {
+    return gmailInbox.status();
+  } catch (err) {
+    console.error('[mission] gmail inbox status failed:', err && err.message);
+    return { configured: false, connected: false, email: null };
+  }
+}
+
 /**
  * @param {{ipcMain:object, getModel:()=>string, getEnv:()=>Record<string,string>,
  *          getAgyEnv?:()=>Record<string,string>|null, run?:Function,
  *          gcal?:object, github?:object, news?:object, store?:object, openExternal?:(url:string)=>void}} deps
  *   getAgyEnv: the agy profile's env (null = none) for jobs on model 'agy';
  *   asked only when the picked model is agy.
+ *   gmailInbox: the Gmail API client (src/gmailinbox.js) the inbox cleanup
+ *   reads and trashes through when the picked model is agy (no connector there).
  *   Everything after getEnv is injectable so tests can exercise the handlers
  *   without a CLI, Python, the network, the disk or a browser.
  */
@@ -124,6 +146,7 @@ function registerMissionIpc({
   projectNames = () => new Map(),
   onResume = null,
   agyModels = sharedAgyModels(),
+  gmailInbox = createGmailInbox(),
 }) {
   // Built on first use: requiring it is cheap, but tests never need the real one.
   let ledger = ledgerService;
@@ -197,8 +220,47 @@ function registerMissionIpc({
       // Trackday events default to the trackday calendar in quick add.
       weatherCategory: calendar.weather.category,
       gcal: gcal.status(),
+      // The inbox cleanup's own Gmail grant, used when the model is agy.
+      gmailInbox: inboxStatus(gmailInbox),
     };
   });
+
+  /**
+   * The inbox scan on agy: main lists the threads through the Gmail API, agy
+   * only sorts them as text (a lean, tool-less job), and the preview keeps
+   * Gmail's own sender and subject. Nothing is trashed here.
+   */
+  async function agyMailPreview(rules) {
+    if (!inboxStatus(gmailInbox).connected) return { ok: false, reason: 'gmail-inbox-not-connected' };
+    let threads;
+    try {
+      threads = await gmailInbox.listInbox({ query: mail.inboxQuery(rules.query), max: rules.maxThreads });
+    } catch (err) {
+      return gmailFailure(err);
+    }
+    // An empty inbox needs no model call.
+    if (threads.length === 0) return { ok: true, preview: { summary: '', trash: [], flag: [], needsCall: [], source: 'gmail-api' }, costUsd: null };
+    const res = await job('preview', mail.buildMailClassifyPrompt(rules, localIsoNow(), threads), { lean: true });
+    if (!res.ok) return res;
+    const preview = mail.previewFromClassification(res.answer, threads, rules.keepSenders);
+    if (!preview) return { ok: false, reason: 'bad-json', costUsd: res.costUsd };
+    return { ok: true, preview, costUsd: res.costUsd };
+  }
+
+  /** Apply for a preview that came from the Gmail API: one trash call per approved id, no model. */
+  async function apiMailApply(approved) {
+    const trashed = [];
+    const failed = [];
+    for (const threadId of approved) {
+      try {
+        await gmailInbox.trashThread(threadId);
+        trashed.push(threadId);
+      } catch (err) {
+        failed.push({ threadId, error: gmailFailure(err).reason });
+      }
+    }
+    return { ok: true, trashed, failed, costUsd: null };
+  }
 
   ipcMain.handle('mission:mail-preview', () =>
     guarded('preview', async () => {
@@ -206,6 +268,14 @@ function registerMissionIpc({
       // A new scan retires the old preview: if this one fails, Apply has nothing
       // stale to act on.
       lastPreview = null;
+      if (isAgyModel(model())) {
+        const res = await agyMailPreview(rules);
+        if (res.ok) {
+          lastPreview = res.preview;
+          lastPreviewAt = Date.now();
+        }
+        return res;
+      }
       const res = await job('preview', mail.buildMailPreviewPrompt(rules, localIsoNow()), {
         allowed: mail.PREVIEW_TOOLS,
       });
@@ -226,9 +296,18 @@ function registerMissionIpc({
     guarded('apply', async () => {
       const approved = mail.approvedTrashIds(ids, lastPreview);
       if (approved.length === 0) return { ok: false, reason: 'nothing-approved' };
-      const res = await job('apply', mail.buildMailApplyPrompt(approved), { allowed: mail.APPLY_TOOLS });
-      if (!res.ok) return res;
-      const result = mail.parseMailApply(res.answer, approved);
+      // A preview read through the Gmail API is trashed through it too, whatever
+      // model is picked now; a connector preview goes back through the connector.
+      let res;
+      let result;
+      if (lastPreview.source === 'gmail-api') {
+        res = await apiMailApply(approved);
+        result = { trashed: res.trashed, failed: res.failed };
+      } else {
+        res = await job('apply', mail.buildMailApplyPrompt(approved), { allowed: mail.APPLY_TOOLS });
+        if (!res.ok) return res;
+        result = mail.parseMailApply(res.answer, approved);
+      }
       // Trashed threads leave the preview, so a second Apply cannot re-send them.
       const gone = new Set(result.trashed);
       const keep = (r) => !gone.has(r.threadId);
@@ -242,6 +321,34 @@ function registerMissionIpc({
   );
 
   registerCalendarIpc({ ipcMain, guarded, job, gcal, weather, pickClientFile });
+
+  // The inbox cleanup's Gmail grant (gmail.modify, its own token): browser
+  // consent on connect, revoked at Google on disconnect.
+  ipcMain.handle('mission:gmail-inbox-connect', () =>
+    guarded('gmail-inbox-connect', async () => {
+      try {
+        await gmailInbox.connect();
+        // A reconnect may be another account: the old preview's ids must not reach Apply.
+        if (lastPreview && lastPreview.source === 'gmail-api') lastPreview = null;
+        return { ok: true, gmailInbox: inboxStatus(gmailInbox) };
+      } catch (err) {
+        return gmailFailure(err);
+      }
+    })
+  );
+
+  ipcMain.handle('mission:gmail-inbox-disconnect', () =>
+    guarded('gmail-inbox-connect', async () => {
+      try {
+        await gmailInbox.disconnect();
+        // The preview's thread ids were read under that grant: Apply must not outlive it.
+        if (lastPreview && lastPreview.source === 'gmail-api') lastPreview = null;
+        return { ok: true, gmailInbox: inboxStatus(gmailInbox) };
+      } catch (err) {
+        return gmailFailure(err);
+      }
+    })
+  );
 
   // GitHub telemetry through the `gh` CLI (src/missiongithub.js) - free.
   ipcMain.handle('mission:github', () =>

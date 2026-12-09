@@ -356,6 +356,8 @@
           <select id="mc-mail-model" class="profile-select mc-model__select"></select>
         </label>
         <button id="mc-mail-scan" class="pad-send mc-bar__go" data-i18n="mc.mail.scan" data-i18n-title="mc.mail.scan.title" title="Czyta skrzynke i proponuje porzadki - niczego nie zmienia">Skanuj</button>
+        <!-- Only on an agy model without the inbox's own Gmail grant (src/gmailinbox.js). -->
+        <button id="mc-mail-connect" class="pad-send" hidden data-i18n="mc.mail.connect" data-i18n-title="mc.mail.connect.title" title="Osobna zgoda Google (gmail.modify) - potrzebna tylko dla Antigravity">Polacz Gmail</button>
       </div>
       <p id="mc-mail-status" class="hint mc-status" role="status" aria-live="polite"></p>
       <!-- Above the results, not below: the review list can be dozens of rows
