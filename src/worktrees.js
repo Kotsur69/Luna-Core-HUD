@@ -867,6 +867,10 @@ async function installIfChanged(root, from, to, deps) {
   if (!fsImpl.existsSync(path.join(root, 'package-lock.json'))) {
     return { ran: false, ok: false, skipped: 'no package-lock.json', detail: null };
   }
+  // A stray lockfile without its package.json makes npm ci fail with ENOENT.
+  if (!fsImpl.existsSync(path.join(root, 'package.json'))) {
+    return { ran: false, ok: false, skipped: 'no package.json', detail: null };
+  }
   const skip = deps.skipInstall ? deps.skipInstall(root) : null;
   if (skip) return { ran: false, ok: false, skipped: String(skip).slice(0, 200), detail: null };
   const res = await runShell(NPM_CI_COMMAND, root, deps.installTimeoutMs || NPM_CI_TIMEOUT_MS, deps.shellImpl);

@@ -165,8 +165,11 @@ function tempRepo(layout) {
 
 test('ensureInstall: npm ci at the root and in direct subfolders with a lockfile and no node_modules', async () => {
   const root = tempRepo([
+    'package.json',
     'package-lock.json',
+    'mobile/package.json',
     'mobile/package-lock.json',
+    'done/package.json',
     'done/package-lock.json',
     'done/node_modules/',
     '.hidden/package-lock.json',
@@ -191,13 +194,26 @@ test('ensureInstall: npm ci at the root and in direct subfolders with a lockfile
     fs.rmSync(root, { recursive: true, force: true });
   }
   // node_modules itself is never treated as a subproject.
-  const installed = tempRepo(['package-lock.json', 'node_modules/package-lock.json']);
+  const installed = tempRepo(['package.json', 'package-lock.json', 'node_modules/package-lock.json']);
   try {
     const ran = [];
     await integ.ensureInstall(installed, async (cmd, cwd) => (ran.push(cwd), { ok: true, output: '' }));
     assert.deepEqual(ran, []);
   } finally {
     fs.rmSync(installed, { recursive: true, force: true });
+  }
+});
+
+test('ensureInstall: a package-lock.json without a package.json beside it is not installed', async () => {
+  // A stray root lockfile (the app lives in a deeper folder) made npm ci fail with ENOENT.
+  const root = tempRepo(['package-lock.json', 'app/package-lock.json', 'web/package.json', 'web/package-lock.json']);
+  try {
+    const ran = [];
+    const res = await integ.ensureInstall(root, async (cmd, cwd) => (ran.push(path.relative(root, cwd)), { ok: true, output: '' }));
+    assert.equal(res.ok, true);
+    assert.deepEqual(ran, ['web']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

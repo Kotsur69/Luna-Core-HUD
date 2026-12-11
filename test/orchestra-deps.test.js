@@ -175,6 +175,7 @@ test('the hold text names the folder, the real reason and the missing package', 
 test('installWorktreeDeps runs npm ci --ignore-scripts in the worktree', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luna-deps-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}');
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
   const calls = [];
   const res = await installWorktreeDeps(dir, {
@@ -506,6 +507,7 @@ test('a kill ends the hold', async () => {
 test('a fresh install after a failed one removes the partial node_modules first, never a link', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luna-deps-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}');
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
   fs.mkdirSync(path.join(dir, 'node_modules', 'half'), { recursive: true });
   const calls = [];

@@ -201,8 +201,9 @@ async function originHost(repoPath, execImpl) {
 
 /**
  * Installs dependencies in a fresh worktree when a lockfile says how: the
- * root, then every DIRECT subfolder with its own package-lock.json and no
- * node_modules (e.g. mobile/, which verify commands like
+ * root, then every DIRECT subfolder with its own package.json +
+ * package-lock.json and no node_modules. A lockfile without a package.json
+ * beside it is a stray (npm ci fails there with ENOENT) and is skipped (e.g. mobile/, which verify commands like
  * `npm test && cd mobile && npm run build` need too).
  * @param {string} root
  * @param {Function} [verifyImpl]
@@ -215,7 +216,7 @@ async function ensureInstall(root, verifyImpl = runVerify, opts = {}) {
   const npmCommand = opts && typeof opts.npmCommand === 'string' && opts.npmCommand ? opts.npmCommand : 'npm ci';
   const has = (f) => fs.existsSync(path.join(root, f));
   let cmd = null;
-  if (has('package-lock.json') && !has('node_modules')) cmd = npmCommand;
+  if (has('package.json') && has('package-lock.json') && !has('node_modules')) cmd = npmCommand;
   else if (has('uv.lock') && !has('.venv')) cmd = 'uv sync';
   if (cmd) {
     const res = await verifyImpl(cmd, root);
@@ -228,7 +229,7 @@ async function ensureInstall(root, verifyImpl = runVerify, opts = {}) {
   return { ok: true, output: '' };
 }
 
-/** Direct subfolders of `root` that hold a package-lock.json but no node_modules yet. */
+/** Direct subfolders of `root` that hold package.json + package-lock.json but no node_modules yet. */
 function npmSubfolders(root) {
   let entries;
   try {
@@ -239,7 +240,10 @@ function npmSubfolders(root) {
   return entries
     .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && !shouldSkipEntry(e.name, true))
     .map((e) => e.name)
-    .filter((name) => fs.existsSync(path.join(root, name, 'package-lock.json')) && !fs.existsSync(path.join(root, name, 'node_modules')))
+    .filter((name) => {
+      const has = (f) => fs.existsSync(path.join(root, name, f));
+      return has('package.json') && has('package-lock.json') && !has('node_modules');
+    })
     .sort();
 }
 

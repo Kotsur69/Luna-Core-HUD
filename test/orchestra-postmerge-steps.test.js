@@ -180,6 +180,15 @@ test('no package-lock.json: npm ci is skipped with a reason', async () => {
   assert.equal(npm.calls.length, 0);
 });
 
+test('a package-lock.json without a package.json beside it: npm ci is skipped with a reason', async () => {
+  const git = repoGit();
+  const npm = fakeShell(true);
+  const onlyLock = { existsSync: (p) => String(p).endsWith('package-lock.json') };
+  const res = await updateLocalBase('/repo', 'main', { execImpl: git.execImpl, shellImpl: npm.shellImpl, fsImpl: onlyLock });
+  assert.equal(res.install.skipped, 'no package.json');
+  assert.equal(npm.calls.length, 0);
+});
+
 test('a base branch name that could be an option is refused before git runs', async () => {
   const git = repoGit();
   for (const bad of ['--upload-pack=x', '../main', '', null, 'main.lock']) {
