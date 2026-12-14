@@ -175,3 +175,29 @@ test('darwin logs and does not leave stale state when osascript fails', async ()
   assert.equal(logs.length, 1);
   assert.match(logs[0], /set volume/);
 });
+
+test('darwin aborts ducking when narration stops while volume query is in flight', async () => {
+  const calls = [];
+  let finishGet = null;
+  const duck = createVoiceDuck({
+    platform: 'darwin',
+    isEnabled: () => true,
+    execFile: (cmd, args, _opts, cb) => {
+      calls.push({ cmd, args });
+      if (args[1] === DARWIN_GET_VOLUME_SCRIPT) {
+        finishGet = () => cb(null, '75\n', '');
+        return;
+      }
+      cb(null, '', '');
+    },
+  });
+
+  const startPromise = duck.onVoiceActive(true);
+  await duck.onVoiceActive(false);
+  finishGet();
+  await startPromise;
+
+  assert.equal(duck.pausedByUs, false);
+  assert.equal(duck.priorVolume, null);
+  assert.equal(calls.length, 1);
+});

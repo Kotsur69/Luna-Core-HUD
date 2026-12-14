@@ -128,6 +128,7 @@ function createVoiceDuck({
   // setting off mid-narration still restores playback / volume we interrupted.
   let pausedByUs = false;
   let priorVolume = null;
+  let epoch = 0;
   const factor =
     typeof duckFactor === 'number' && Number.isFinite(duckFactor)
       ? Math.max(0, Math.min(1, duckFactor))
@@ -139,17 +140,27 @@ function createVoiceDuck({
     if (isDarwin) {
       if (active) {
         if (pausedByUs || !isEnabled()) return;
+        const myEpoch = ++epoch;
         const current = await getDarwinOutputVolume({ execFile: execFileImpl, log });
-        if (current === null) return;
+        if (current === null || epoch !== myEpoch || pausedByUs || !isEnabled()) return;
         const target = clampPercent(Math.round(current * factor));
         priorVolume = current;
         pausedByUs = true;
         const ok = await setDarwinOutputVolume(target, { execFile: execFileImpl, log });
         if (!ok) {
-          priorVolume = null;
-          pausedByUs = false;
+          if (epoch === myEpoch) {
+            priorVolume = null;
+            pausedByUs = false;
+          }
+          return;
+        }
+        // If narration stopped or quit happened while set volume was in flight,
+        // restore the prior volume immediately so the Mac is not left ducked.
+        if (epoch !== myEpoch) {
+          await setDarwinOutputVolume(current, { execFile: execFileImpl, log });
         }
       } else {
+        epoch += 1;
         if (!pausedByUs) return;
         const restoreTo = priorVolume;
         priorVolume = null;
@@ -177,6 +188,7 @@ function createVoiceDuck({
    * immediately so quitting mid-narration never leaves the Mac muted/quiet.
    */
   function restoreSync() {
+    epoch += 1;
     if (!isDarwin || !pausedByUs) return;
     const restoreTo = priorVolume;
     priorVolume = null;

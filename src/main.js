@@ -5127,16 +5127,20 @@ function stopSystemWidgets() {
     soundManager.stop();
     soundManager = null;
   }
+  // Detach voiceDuck before stopping narrationManager so narrationManager's
+  // onBusyChange(false) callback cannot trigger an async restore and clear
+  // pausedByUs before restoreSync() restores macOS output volume synchronously.
+  const pendingVoiceDuck = voiceDuck;
+  voiceDuck = null;
   if (narrationManager) {
     narrationManager.stop();
     narrationManager = null;
   }
   // If we quit mid-narration with media paused or macOS output volume ducked,
   // restore synchronously on macOS and best-effort resume on Windows.
-  if (voiceDuck) {
-    voiceDuck.restoreSync();
-    voiceDuck.onVoiceActive(false);
-    voiceDuck = null;
+  if (pendingVoiceDuck) {
+    pendingVoiceDuck.restoreSync();
+    pendingVoiceDuck.onVoiceActive(false);
   }
   // Kill the keep-awake script or caffeinate / release powerSaveBlocker so
   // closing LunaCore never leaves the machine pinned awake.

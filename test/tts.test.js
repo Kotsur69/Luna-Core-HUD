@@ -192,5 +192,8 @@ test('src/main.js wires powerSaveBlocker into keepAwake and stops system widgets
   const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   assert.match(mainSrc, /createKeepAwake\(\{[\s\S]*?powerSaveBlocker/);
   assert.match(mainSrc, /app\.on\('before-quit',\s*\(\)\s*=>\s*\{[\s\S]*?stopSystemWidgets\(\)/);
-  assert.match(mainSrc, /function stopSystemWidgets\(\)\s*\{[\s\S]*?gpuSampler\.stop\(\)[\s\S]*?stopAllTts\(\)[\s\S]*?soundManager\.stop\(\)[\s\S]*?voiceDuck\.restoreSync\(\)[\s\S]*?keepAwake\.stopSync\(\)/);
+  assert.match(
+    mainSrc,
+    /function stopSystemWidgets\(\)\s*\{[\s\S]*?gpuSampler\.stop\(\)[\s\S]*?stopAllTts\(\)[\s\S]*?soundManager\.stop\(\)[\s\S]*?voiceDuck = null;[\s\S]*?narrationManager\.stop\(\)[\s\S]*?\.restoreSync\(\)[\s\S]*?keepAwake\.stopSync\(\)/,
+  );
 });
