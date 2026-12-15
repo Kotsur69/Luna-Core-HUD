@@ -375,7 +375,7 @@ const { resolveSoundFile } = require('./sounds');
 // plain regex on the same transcript fragment TranscriptWatcher already
 // tails, synthesis is offline Windows SAPI, no model call in either step.
 const { extractSpokenText } = require('./ttsExtract');
-const { synthesizeToWav } = require('./tts');
+const { synthesizeToWav, stopAllTts } = require('./tts');
 // Voice ducking: auto-pause the now-playing media while the read-aloud
 // narration speaks (src/voiceduck.js - pure policy, deps injected here).
 const { createVoiceDuck } = require('./voiceduck');
@@ -666,6 +666,7 @@ const overnight = createOvernightGuard({
 });
 const keepAwake = createKeepAwake({
   platform: process.platform,
+  powerSaveBlocker,
   readConfig: () => {
     const file = path.join(userDir(), KEEP_AWAKE_CONFIG);
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
@@ -2932,7 +2933,7 @@ function maybeReadOutputAloud(text) {
   if (!narrationManager || !prefs.soundReadOutputEnabled || prefs.voiceEnabled === false) return;
   const spoken = extractSpokenText(text);
   if (!spoken) return;
-  synthesizeToWav(spoken).then((wavFile) => {
+  synthesizeToWav(spoken, { voice: prefs.ttsVoice, rate: prefs.ttsRate }).then((wavFile) => {
     if (wavFile && narrationManager) narrationManager.play(wavFile, { mode: 'append-play' });
   });
 }
@@ -5056,6 +5057,7 @@ app.whenReady().then(() => {
   // narration speaks, resume when it goes idle. Narration channel only; the
   // toggle (voiceDuckingEnabled) defaults off. See src/voiceduck.js.
   voiceDuck = createVoiceDuck({
+    platform: process.platform,
     isEnabled: () => readUiPrefs().voiceDuckingEnabled === true,
     isMediaPlaying: () => {
       const m = mediaSampler && mediaSampler.current();
@@ -5106,6 +5108,51 @@ app.whenReady().then(() => {
   });
 });
 
+/**
+ * Stops all system-widget timers and child processes (caffeinate, say, afplay,
+ * mpv, volume ducking, GPU/media samplers). Idempotent so both `before-quit`
+ * (macOS Cmd+Q) and `window-all-closed` can call it safely.
+ */
+function stopSystemWidgets() {
+  if (gpuSampler) {
+    gpuSampler.stop();
+    gpuSampler = null;
+  }
+  if (mediaSampler) {
+    mediaSampler.stop();
+    mediaSampler = null;
+  }
+  stopAllTts();
+  if (soundManager) {
+    soundManager.stop();
+    soundManager = null;
+  }
+  // Detach voiceDuck before stopping narrationManager so narrationManager's
+  // onBusyChange(false) callback cannot trigger an async restore and clear
+  // pausedByUs before restoreSync() restores macOS output volume synchronously.
+  const pendingVoiceDuck = voiceDuck;
+  voiceDuck = null;
+  if (narrationManager) {
+    narrationManager.stop();
+    narrationManager = null;
+  }
+  // If we quit mid-narration with media paused or macOS output volume ducked,
+  // restore synchronously on macOS and best-effort resume on Windows.
+  if (pendingVoiceDuck) {
+    pendingVoiceDuck.restoreSync();
+    pendingVoiceDuck.onVoiceActive(false);
+  }
+  // Kill the keep-awake script or caffeinate / release powerSaveBlocker so
+  // closing LunaCore never leaves the machine pinned awake.
+  keepAwake.stopSync();
+}
+
+// macOS Cmd+Q fires `before-quit` directly (often before or without
+// `window-all-closed`), so system-widget cleanup must run here too.
+app.on('before-quit', () => {
+  stopSystemWidgets();
+});
+
 app.on('window-all-closed', () => {
   // Every tab has its own process and its own watcher - clean up all of them.
   for (const session of sessions.values()) {
@@ -5142,35 +5189,14 @@ app.on('window-all-closed', () => {
     telemetryWatcher.stop();
     telemetryWatcher = null;
   }
-  if (gpuSampler) {
-    gpuSampler.stop();
-    gpuSampler = null;
-  }
   stopClipboardWatcher();
-  if (soundManager) {
-    soundManager.stop();
-    soundManager = null;
-  }
-  if (narrationManager) {
-    narrationManager.stop();
-    narrationManager = null;
-  }
-  // If we quit mid-narration with the media paused, hand playback back before
-  // going - best effort, the transport call may not land before exit.
-  if (voiceDuck) {
-    voiceDuck.onVoiceActive(false);
-    voiceDuck = null;
-  }
+  stopSystemWidgets();
   // Release the sleep blocker and stop the backend watchdog.
   overnight.stop();
   // Luna's Work: stop the app under test; the run itself stays saved.
   lunaswork.dispose().catch(() => {});
   // Its timers only: the watchdog task and the update pause stay for the restart.
   lunasworkMachine.dispose();
-  // Kill the keep-awake script too, so closing LunaCore never leaves the
-  // machine pinned awake by an orphaned process. Synchronous on purpose: the
-  // script survives its parent, so the kill must land before we exit.
-  keepAwake.stopSync();
   // LM Studio shims: close their loopback listeners and any open streams.
   stopAllShims().catch(() => {});
   stopAllFallbackProxies().catch(() => {});

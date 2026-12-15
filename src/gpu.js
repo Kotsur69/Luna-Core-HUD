@@ -24,6 +24,7 @@
 const { execFile } = require('child_process');
 
 const IS_WINDOWS = process.platform === 'win32';
+const DARWIN_UNSUPPORTED = Object.freeze({ unsupported: true, reason: 'macos' });
 
 /** Spawning a shell is heavy relative to os.*(); slower than telemetry.js's 2s. */
 const SAMPLE_MS = 3000;
@@ -38,14 +39,19 @@ if ($c) {
 `;
 
 /** Runs a command and resolves with stdout; resolves '' on failure/timeout. */
-function run(cmd, args) {
+function run(cmd, args, execFileImpl = execFile) {
   return new Promise((resolve) => {
-    execFile(
-      cmd,
-      args,
-      { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 5000 },
-      (err, stdout) => resolve(err ? '' : stdout)
-    );
+    try {
+      execFileImpl(
+        cmd,
+        args,
+        { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 5000 },
+        (err, stdout) => resolve(err ? '' : String(stdout || '')),
+      );
+    } catch (err) {
+      console.warn('[gpu] command spawn failed:', err && err.message);
+      resolve('');
+    }
   });
 }
 
@@ -70,10 +76,19 @@ function parseGpu(stdout) {
   return { percent: Math.max(0, Math.min(100, Math.round(percent))) };
 }
 
-/** One-shot GPU sample. Resolves null off Windows or when the counter cannot be read. */
-async function sampleGpu() {
-  if (!IS_WINDOWS) return null;
-  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT]);
+/**
+ * One-shot GPU sample.
+ * - macOS: Macs do not expose Windows DXGI counters or nvidia-smi, so return
+ *   an explicit unsupported state instead of fabricated zeros.
+ * - Windows: reads DXGI GPU Engine counters via PowerShell.
+ * - Other OS: resolves null.
+ * @param {{ platform?: string, execFile?: Function }} [deps]
+ */
+async function sampleGpu(deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform === 'darwin') return DARWIN_UNSUPPORTED;
+  if (platform !== 'win32') return null;
+  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT], deps.execFile || execFile);
   return parseGpu(out);
 }
 
@@ -83,14 +98,20 @@ async function sampleGpu() {
  * (see startTelemetryWatcher) rather than this class pushing anything itself.
  */
 class GpuSampler {
-  constructor(intervalMs = SAMPLE_MS) {
+  constructor(intervalMs = SAMPLE_MS, deps = {}) {
     this.intervalMs = intervalMs;
+    this.deps = deps;
+    this.platform = deps.platform || process.platform;
     this.timer = null;
-    this.latest = null;
+    this.latest = this.platform === 'darwin' ? DARWIN_UNSUPPORTED : null;
     this.busy = false;
   }
 
   start() {
+    if (this.platform === 'darwin') {
+      this.latest = DARWIN_UNSUPPORTED;
+      return;
+    }
     if (this.timer) return;
     this.timer = setInterval(() => this.tick(), this.intervalMs);
     if (this.timer.unref) this.timer.unref();
@@ -103,22 +124,23 @@ class GpuSampler {
   }
 
   async tick() {
+    if (this.platform === 'darwin') {
+      this.latest = DARWIN_UNSUPPORTED;
+      return;
+    }
     if (this.busy) return; // do not overlap shells if one is still spawning
     this.busy = true;
     try {
-      this.latest = await sampleGpu();
+      this.latest = await sampleGpu(this.deps);
     } finally {
       this.busy = false;
     }
   }
 
-  /** Latest cached reading, or null before the first sample lands. */
+  /** Latest cached reading, unsupported state on macOS, or null before the first sample lands. */
   current() {
     return this.latest;
   }
 }
 
-// parseGpu is pure (string -> value|null) - exported for the tests. sampleGpu
-// spawns a real process and GpuSampler wraps a real timer, so both are covered
-// by the manual checklist instead, same as ports.js's scanPorts/PortWatcher.
-module.exports = { sampleGpu, parseGpu, GpuSampler, IS_WINDOWS };
+module.exports = { sampleGpu, parseGpu, GpuSampler, IS_WINDOWS, DARWIN_UNSUPPORTED };

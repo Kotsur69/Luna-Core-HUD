@@ -1,20 +1,21 @@
 // ============================================================================
-// LunaCore - power control for God Mode runs (Windows only)
+// LunaCore - power control for God Mode runs (Windows + macOS)
 // ----------------------------------------------------------------------------
 // The OS half of two run options (src/orchestraPower.js decides WHEN):
 //
-//   - scheduleWake(atMs) / cancelWake(): a one-shot Task Scheduler task with
-//     WakeToRun, so a machine put to sleep at the usage limit wakes up for
-//     the reset. Its action does nothing; waking is the whole point.
-//   - sleepNow(): a real Suspend (S3 / modern standby) through
-//     SetSuspendState - never rundll32 powrprof, which hibernates instead.
-//   - canWake(): best effort - is there a sleep state, are wake timers on.
-//   - shutdownIn(seconds) / abortShutdown(): shutdown /s /t, shutdown /a.
-//   - batteryPercent(): the charge left (Win32_Battery), for the battery
-//     guard in src/orchestraPower.js; {ok:false} on a PC without a battery.
+//   - scheduleWake(atMs) / cancelWake(): Windows one-shot Task Scheduler task
+//     with WakeToRun. Unsupported on macOS (scheduled wake needs root pmset).
+//   - sleepNow(): Windows Suspend via SetSuspendState; macOS `pmset sleepnow`.
+//   - canWake(): Windows powercfg check; unsupported on macOS.
+//   - shutdownIn(seconds) / abortShutdown(): Windows `shutdown /s /t` & `/a`;
+//     macOS `osascript -e 'tell app "System Events" to shut down'` (no sudo,
+//     with a cancellable JS timer when seconds > 0).
+//   - restart(): Windows `shutdown /r /t 0`; macOS
+//     `osascript -e 'tell app "System Events" to restart'` (no sudo).
+//   - batteryPercent(): Windows Win32_Battery; macOS `pmset -g batt`.
 //
 // Every child process goes through execFile with an argv array, never a
-// shell string. On any other OS every function is a no-op that returns
+// shell string. On unsupported OSes every function is a no-op returning
 // {ok:false, reason:'unsupported'}.
 // ============================================================================
 
@@ -38,6 +39,8 @@ const WAKE_TIMER_QUERY = ['/query', 'SCHEME_CURRENT', 'SUB_SLEEP', 'RTCWAKE'];
 // The average charge of every battery, or nothing when there is none.
 const BATTERY_SCRIPT =
   '(Get-CimInstance -ClassName Win32_Battery | Measure-Object -Property EstimatedChargeRemaining -Average).Average';
+const DARWIN_SHUTDOWN_SCRIPT = 'tell app "System Events" to shut down';
+const DARWIN_RESTART_SCRIPT = 'tell app "System Events" to restart';
 
 const UNSUPPORTED = Object.freeze({ ok: false, reason: 'unsupported' });
 
@@ -73,6 +76,18 @@ function parseBatteryPercent(text) {
   if (!m) return null;
   const n = Math.round(Number(m[1].replace(',', '.')));
   return n >= 0 && n <= 100 ? n : null;
+}
+
+/**
+ * macOS `pmset -g batt` output -> a percentage 0..100, or null on desktop Macs.
+ * @param {string} text
+ * @returns {number|null}
+ */
+function parseDarwinBatteryPercent(text) {
+  const m = /\b(\d{1,3})%/.exec(String(text || ''));
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
 }
 
 /**
@@ -152,6 +167,9 @@ function wakeTimerSetting(text) {
  *   writeFile?: (file:string, data:Buffer) => void,
  *   removeFile?: (file:string) => void,
  *   tmpDir?: () => string,
+ *   setTimer?: Function,
+ *   clearTimer?: Function,
+ *   log?: (msg:string) => void,
  * }} [deps]
  */
 function createPowerCtl(deps = {}) {
@@ -160,6 +178,75 @@ function createPowerCtl(deps = {}) {
   const writeFile = deps.writeFile || ((file, data) => fs.writeFileSync(file, data, { mode: 0o600, flag: 'wx' }));
   const removeFile = deps.removeFile || ((file) => fs.rmSync(file, { force: true }));
   const tmpDir = deps.tmpDir || os.tmpdir;
+  const setTimer = deps.setTimer || setTimeout;
+  const clearTimer = deps.clearTimer || clearTimeout;
+  const log = deps.log || ((msg) => console.warn(`[powerctl] ${msg}`));
+
+  const fail = (res, reason) => ({ ok: false, reason, detail: (res.stderr || res.stdout || '').trim().slice(0, 200) || null });
+
+  if (platform === 'darwin') {
+    const none = async () => UNSUPPORTED;
+    let shutdownTimer = null;
+
+    async function sleepNow() {
+      const res = await exec('pmset', ['sleepnow'], { timeout: 0 });
+      return res.ok ? { ok: true } : fail(res, 'suspendFailed');
+    }
+
+    async function shutdownIn(seconds) {
+      const n = Math.round(Number(seconds));
+      if (!Number.isFinite(n) || n < 0 || n > MAX_SHUTDOWN_DELAY_S) return { ok: false, reason: 'badDelay' };
+      if (shutdownTimer) {
+        clearTimer(shutdownTimer);
+        shutdownTimer = null;
+      }
+      if (n === 0) {
+        const res = await exec('osascript', ['-e', DARWIN_SHUTDOWN_SCRIPT]);
+        return res.ok ? { ok: true } : fail(res, 'shutdownFailed');
+      }
+      shutdownTimer = setTimer(() => {
+        shutdownTimer = null;
+        Promise.resolve(exec('osascript', ['-e', DARWIN_SHUTDOWN_SCRIPT]))
+          .then((res) => {
+            if (!res || !res.ok) log(`delayed macOS shutdown failed: ${(res && (res.stderr || res.stdout)) || 'unknown error'}`);
+          })
+          .catch((err) => log(`delayed macOS shutdown threw: ${(err && err.message) || String(err)}`));
+      }, n * 1000);
+      if (shutdownTimer && typeof shutdownTimer.unref === 'function') shutdownTimer.unref();
+      return { ok: true };
+    }
+
+    async function abortShutdown() {
+      if (!shutdownTimer) return { ok: false, reason: 'shutdownFailed', detail: 'no pending shutdown' };
+      clearTimer(shutdownTimer);
+      shutdownTimer = null;
+      return { ok: true };
+    }
+
+    async function restart() {
+      const res = await exec('osascript', ['-e', DARWIN_RESTART_SCRIPT]);
+      return res.ok ? { ok: true } : fail(res, 'restartFailed');
+    }
+
+    async function batteryPercent() {
+      const res = await exec('pmset', ['-g', 'batt']);
+      if (!res.ok) return fail(res, 'batteryFailed');
+      const percent = parseDarwinBatteryPercent(res.stdout);
+      return percent === null ? { ok: false, reason: 'noBattery' } : { ok: true, percent };
+    }
+
+    return {
+      // Scheduled wake tasks are Windows Task Scheduler-only; pmset schedule requires sudo.
+      scheduleWake: none,
+      cancelWake: none,
+      canWake: none,
+      sleepNow,
+      shutdownIn,
+      abortShutdown,
+      restart,
+      batteryPercent,
+    };
+  }
 
   if (platform !== 'win32') {
     const none = async () => UNSUPPORTED;
@@ -170,11 +257,10 @@ function createPowerCtl(deps = {}) {
       canWake: none,
       shutdownIn: none,
       abortShutdown: none,
+      restart: none,
       batteryPercent: none,
     };
   }
-
-  const fail = (res, reason) => ({ ok: false, reason, detail: (res.stderr || res.stdout || '').trim().slice(0, 200) || null });
 
   async function scheduleWake(atMs) {
     if (!Number.isFinite(atMs)) return { ok: false, reason: 'badTime' };
@@ -230,6 +316,11 @@ function createPowerCtl(deps = {}) {
     return res.ok ? { ok: true } : fail(res, 'shutdownFailed');
   }
 
+  async function restart() {
+    const res = await exec('shutdown.exe', ['/r', '/t', '0', '/c', SHUTDOWN_COMMENT]);
+    return res.ok ? { ok: true } : fail(res, 'restartFailed');
+  }
+
   async function batteryPercent() {
     const res = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', BATTERY_SCRIPT]);
     if (!res.ok) return fail(res, 'batteryFailed');
@@ -237,7 +328,7 @@ function createPowerCtl(deps = {}) {
     return percent === null ? { ok: false, reason: 'noBattery' } : { ok: true, percent };
   }
 
-  return { scheduleWake, cancelWake, sleepNow, canWake, shutdownIn, abortShutdown, batteryPercent };
+  return { scheduleWake, cancelWake, sleepNow, canWake, shutdownIn, abortShutdown, restart, batteryPercent };
 }
 
 module.exports = {
@@ -248,6 +339,9 @@ module.exports = {
   hasSleepState,
   wakeTimerSetting,
   parseBatteryPercent,
+  parseDarwinBatteryPercent,
   WAKE_TASK_NAME,
   SHUTDOWN_COMMENT,
+  DARWIN_SHUTDOWN_SCRIPT,
+  DARWIN_RESTART_SCRIPT,
 };

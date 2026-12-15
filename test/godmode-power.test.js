@@ -17,8 +17,11 @@ const {
   hasSleepState,
   wakeTimerSetting,
   parseBatteryPercent,
+  parseDarwinBatteryPercent,
   WAKE_TASK_NAME,
   SHUTDOWN_COMMENT,
+  DARWIN_SHUTDOWN_SCRIPT,
+  DARWIN_RESTART_SCRIPT,
 } = require('../src/powerctl.js');
 const { createOrchestra, RESUME_GRACE_MS } = require('../src/orchestra.js');
 const { SLEEP_COUNTDOWN_MS, createBatteryGuard, percentOf, LOW_BATTERY_PCT } = require('../src/orchestraPower.js');
@@ -971,4 +974,95 @@ test('aggregatePowerRun: no runs is null; planning counts as live and blocks the
   assert.equal(both.options.shutdownWhenDone, false, 'a killed run never shuts the PC down');
   assert.equal(both.planId, 'p1');
   assert.deepEqual(both.planIds, []);
+});
+
+// ---- macOS (darwin) powerctl -----------------------------------------------
+
+test('darwin powerctl: pmset sleepnow, osascript shutdown/restart without sudo, unsupported wake tasks', async () => {
+  const fx = fakeExec({
+    pmset: (args) => {
+      if (args[0] === '-g') {
+        return { stdout: "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t73%; discharging; 3:45 remaining\n" };
+      }
+      return { ok: true };
+    },
+  });
+  const timers = [];
+  const cleared = [];
+  const ctl = createPowerCtl({
+    platform: 'darwin',
+    exec: fx.exec,
+    setTimer: (fn, ms) => {
+      const id = { fn, ms };
+      timers.push(id);
+      return id;
+    },
+    clearTimer: (id) => cleared.push(id),
+  });
+
+  // Windows-only scheduled wake tasks report unsupported without spawning anything.
+  assert.deepEqual(await ctl.scheduleWake(Date.now() + 60000), { ok: false, reason: 'unsupported' });
+  assert.deepEqual(await ctl.cancelWake(), { ok: false, reason: 'unsupported' });
+  assert.deepEqual(await ctl.canWake(), { ok: false, reason: 'unsupported' });
+  assert.equal(fx.calls.length, 0);
+
+  // Sleep uses pmset sleepnow (no sudo).
+  assert.deepEqual(await ctl.sleepNow(), { ok: true });
+  assert.deepEqual(fx.calls[0], { file: 'pmset', args: ['sleepnow'], opts: { timeout: 0 } });
+
+  // Immediate shutdown and restart use osascript System Events (no sudo).
+  assert.deepEqual(await ctl.shutdownIn(0), { ok: true });
+  assert.deepEqual(fx.calls[1], { file: 'osascript', args: ['-e', DARWIN_SHUTDOWN_SCRIPT], opts: undefined });
+
+  assert.deepEqual(await ctl.restart(), { ok: true });
+  assert.deepEqual(fx.calls[2], { file: 'osascript', args: ['-e', DARWIN_RESTART_SCRIPT], opts: undefined });
+
+  // Delayed shutdown arms a cancellable timer; abortShutdown clears it.
+  assert.deepEqual(await ctl.shutdownIn(90), { ok: true });
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 90000);
+  assert.deepEqual(await ctl.abortShutdown(), { ok: true });
+  assert.deepEqual(cleared, [timers[0]]);
+  // Aborting with nothing pending reports failure.
+  assert.equal((await ctl.abortShutdown()).ok, false);
+  // Bad delay rejected.
+  assert.deepEqual(await ctl.shutdownIn(-5), { ok: false, reason: 'badDelay' });
+
+  // Firing a delayed shutdown invokes osascript.
+  assert.deepEqual(await ctl.shutdownIn(10), { ok: true });
+  timers[1].fn();
+  await Promise.resolve();
+  assert.deepEqual(fx.calls[3], { file: 'osascript', args: ['-e', DARWIN_SHUTDOWN_SCRIPT], opts: undefined });
+
+  // Battery reading via pmset -g batt.
+  assert.deepEqual(await ctl.batteryPercent(), { ok: true, percent: 73 });
+  assert.deepEqual(fx.calls[4], { file: 'pmset', args: ['-g', 'batt'], opts: undefined });
+  assert.equal(parseDarwinBatteryPercent("Now drawing from 'AC Power'\n"), null);
+
+  // Never uses sudo.
+  assert.equal(fx.calls.some((c) => c.file === 'sudo'), false);
+});
+
+test('darwin powerctl propagates command failures cleanly', async () => {
+  const fx = fakeExec({
+    pmset: { ok: false, code: 1, stderr: 'pmset error' },
+    osascript: { ok: false, code: 1, stderr: 'not allowed' },
+  });
+  const ctl = createPowerCtl({ platform: 'darwin', exec: fx.exec });
+
+  const sleep = await ctl.sleepNow();
+  assert.equal(sleep.ok, false);
+  assert.equal(sleep.reason, 'suspendFailed');
+
+  const shut = await ctl.shutdownIn(0);
+  assert.equal(shut.ok, false);
+  assert.equal(shut.reason, 'shutdownFailed');
+
+  const rest = await ctl.restart();
+  assert.equal(rest.ok, false);
+  assert.equal(rest.reason, 'restartFailed');
+
+  const batt = await ctl.batteryPercent();
+  assert.equal(batt.ok, false);
+  assert.equal(batt.reason, 'batteryFailed');
 });

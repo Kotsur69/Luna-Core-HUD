@@ -147,3 +147,10 @@ test('isAgyTurnEndStep and findTurnEndMessage require a completed status on PLAN
     assert.match(msg && msg.content, /LUNA_DONE pkg-1/);
   }
 });
+
+test('stripMarkdown normalizes CRLF and LF identically across Windows and macOS', () => {
+  const crlf = '# Heading\r\n\r\n- item one\r\n- item two\r\n\r\n```js\r\nconst x = 1;\r\n```\r\n\r\nDone.';
+  const lf = crlf.replace(/\r\n/g, '\n');
+  assert.equal(stripMarkdown(crlf), stripMarkdown(lf));
+  assert.equal(stripMarkdown(crlf).includes('\r'), false);
+});

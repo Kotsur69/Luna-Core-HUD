@@ -7,6 +7,8 @@
 
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -17,6 +19,7 @@ const {
   formatBytes,
   formatUptime,
   formatLoad,
+  gpuDisplayState,
   TELEM_MAX,
   TELEM_WARN,
   TELEM_CRIT,
@@ -135,4 +138,54 @@ test('a sample from src/telemetry.js flows through the buffer and formatters', (
   assert.notEqual(formatUptime(last.uptime), null, 'uptime must exist under this name');
   assert.equal(typeof last.cpu.cores, 'number', 'cpu.cores must exist under this name');
   assert.notEqual(barLevel(last.mem.percent), 'unknown', 'mem.percent must be a number');
+});
+
+// ---- GPU macOS unsupported state -------------------------------------------
+
+test('gpuDisplayState hides GPU meter with clear macOS note instead of zeros or waiting', () => {
+  const fromSample = gpuDisplayState({ gpu: { unsupported: true, reason: 'macos' } }, 'win32');
+  assert.deepEqual(fromSample, {
+    supported: false,
+    unsupportedMac: true,
+    percent: null,
+    noteKey: 'telemetry.gpu.macUnsupported',
+  });
+
+  const fromPlatform = gpuDisplayState(null, 'darwin');
+  assert.deepEqual(fromPlatform, {
+    supported: false,
+    unsupportedMac: true,
+    percent: null,
+    noteKey: 'telemetry.gpu.macUnsupported',
+  });
+
+  const winReading = gpuDisplayState({ gpu: { percent: 42 } }, 'win32');
+  assert.deepEqual(winReading, {
+    supported: true,
+    unsupportedMac: false,
+    percent: 42,
+    noteKey: null,
+  });
+
+  const winWaiting = gpuDisplayState({ gpu: null }, 'win32');
+  assert.deepEqual(winWaiting, {
+    supported: true,
+    unsupportedMac: false,
+    percent: null,
+    noteKey: 'telemetry.waiting',
+  });
+});
+
+test('telemetry GPU unsupported keys exist in pl (no diacritics) and en in i18n.js', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'i18n.js'), 'utf8');
+  const enIdx = src.indexOf('\n  en: {');
+  assert.ok(enIdx > 0);
+  for (const key of ['telemetry.gpu.macUnsupported', 'telemetry.gpu.unsupported']) {
+    const re = new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*(['"])(.+?)\\1`);
+    const plMatch = src.slice(0, enIdx).match(re);
+    const enMatch = src.slice(enIdx).match(re);
+    assert.ok(plMatch, `missing pl key ${key}`);
+    assert.ok(enMatch, `missing en key ${key}`);
+    assert.equal(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(plMatch[2]), false, `Polish key ${key} must not contain diacritics`);
+  }
 });

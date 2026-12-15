@@ -30,6 +30,7 @@ const { execFile } = require('child_process');
 const path = require('path');
 
 const IS_WINDOWS = process.platform === 'win32';
+const DARWIN_UNSUPPORTED = Object.freeze({ unsupported: true, reason: 'macos', available: false });
 
 const MIC_SCRIPT = path.join(__dirname, '..', 'helpers', 'devices', 'mic.ps1');
 
@@ -38,11 +39,16 @@ const COMMAND_TIMEOUT_MS = 8000;
 const MIC_ACTIONS = ['get', 'toggle', 'mute', 'unmute'];
 
 /** Runs a command and resolves with stdout; resolves '' on failure/timeout. */
-function run(cmd, args, timeout = COMMAND_TIMEOUT_MS) {
+function run(cmd, args, timeout = COMMAND_TIMEOUT_MS, execFileImpl = execFile) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { windowsHide: true, maxBuffer: 1024 * 1024, timeout }, (err, stdout) =>
-      resolve(err ? '' : stdout)
-    );
+    try {
+      execFileImpl(cmd, args, { windowsHide: true, maxBuffer: 1024 * 1024, timeout }, (err, stdout) =>
+        resolve(err ? '' : String(stdout || '')),
+      );
+    } catch (err) {
+      console.warn('[devices] command spawn failed:', err && err.message);
+      resolve('');
+    }
   });
 }
 
@@ -71,23 +77,36 @@ function parseMicState(stdout) {
 
 /**
  * Reads or changes the default microphone's mute state.
+ * - Invalid action: rejected immediately with null before spawning anything.
+ * - macOS: audio-endpoint mute switching is not supported, so returns an
+ *   explicit `{ unsupported: true, reason: 'macos', available: false }` state.
+ * - Windows: invokes helpers/devices/mic.ps1 via powershell.exe.
+ *
  * @param {'get'|'toggle'|'mute'|'unmute'} action
- * @returns {Promise<{muted:boolean, available:boolean}|null>} null when unavailable
+ * @param {{ platform?: string, execFile?: Function }} [deps]
+ * @returns {Promise<{muted:boolean, available:boolean}|{unsupported:true, reason:string, available:false}|null>}
  */
-async function micState(action = 'get') {
-  if (!IS_WINDOWS) return null;
+async function micState(action = 'get', deps = {}) {
   if (!MIC_ACTIONS.includes(action)) return null;
-  const stdout = await run('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    MIC_SCRIPT,
-    '-Action',
-    action,
-  ]);
+  const platform = deps.platform || process.platform;
+  if (platform === 'darwin') return DARWIN_UNSUPPORTED;
+  if (platform !== 'win32') return null;
+  const stdout = await run(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      MIC_SCRIPT,
+      '-Action',
+      action,
+    ],
+    COMMAND_TIMEOUT_MS,
+    deps.execFile || execFile,
+  );
   return parseMicState(stdout);
 }
 
-module.exports = { parseMicState, micState, MIC_ACTIONS };
+module.exports = { parseMicState, micState, MIC_ACTIONS, DARWIN_UNSUPPORTED };

@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
 
-const { createKeepAwake, resolveScript } = require('../src/keepawake');
+const { createKeepAwake, resolveScript, DARWIN_CAFFEINATE_ARGS } = require('../src/keepawake');
 
 const SCRIPT = 'C:\\tools\\dont sleep\\Keep Awake.bat';
 
@@ -144,4 +144,132 @@ test('a config read that throws degrades to not-configured', () => {
     execFile: () => {},
   });
   assert.strictEqual(keepAwake.status().reason, 'not-configured');
+});
+
+// ---- macOS (darwin) ---------------------------------------------------------
+
+function darwinHarness({ withBlocker = true, blockerThrows = false, procHasKill = true } = {}) {
+  const spawned = [];
+  const killed = [];
+  const blockerStarts = [];
+  const blockerStops = [];
+  const changes = [];
+  let nextBlockerId = 10;
+  const startedIds = new Set();
+
+  const powerSaveBlocker = withBlocker
+    ? {
+        start: (type) => {
+          blockerStarts.push(type);
+          if (blockerThrows) throw new Error('blocker unavailable');
+          const id = nextBlockerId++;
+          startedIds.add(id);
+          return id;
+        },
+        stop: (id) => {
+          blockerStops.push(id);
+          startedIds.delete(id);
+        },
+        isStarted: (id) => startedIds.has(id),
+      }
+    : null;
+
+  const keepAwake = createKeepAwake({
+    platform: 'darwin',
+    powerSaveBlocker,
+    spawn: (cmd, args, opts) => {
+      const proc = new EventEmitter();
+      proc.pid = 7700 + spawned.length;
+      if (procHasKill) {
+        proc.kill = (sig) => {
+          killed.push({ pid: proc.pid, sig, via: 'proc.kill' });
+        };
+      }
+      spawned.push({ cmd, args, opts, proc });
+      return proc;
+    },
+    execFile: (cmd, args) => killed.push({ cmd, args, via: 'execFile' }),
+    execFileSync: (cmd, args) => killed.push({ cmd, args, sync: true, via: 'execFileSync' }),
+    onChange: (s) => changes.push(s),
+  });
+
+  return { keepAwake, spawned, killed, blockerStarts, blockerStops, changes };
+}
+
+test('darwin uses powerSaveBlocker prevent-display-sleep first when injected', () => {
+  const { keepAwake, spawned, blockerStarts, blockerStops } = darwinHarness({ withBlocker: true });
+  assert.strictEqual(keepAwake.status().available, true);
+  assert.strictEqual(keepAwake.status().on, false);
+
+  const on = keepAwake.set(true);
+  assert.strictEqual(on.on, true);
+  assert.deepStrictEqual(blockerStarts, ['prevent-display-sleep']);
+  assert.strictEqual(spawned.length, 0);
+
+  // Calling set(true) again is a no-op.
+  keepAwake.set(true);
+  assert.strictEqual(blockerStarts.length, 1);
+
+  const off = keepAwake.set(false);
+  assert.strictEqual(off.on, false);
+  assert.deepStrictEqual(blockerStops, [10]);
+});
+
+test('darwin stopSync releases powerSaveBlocker cleanly on quit', () => {
+  const { keepAwake, blockerStops } = darwinHarness({ withBlocker: true });
+  keepAwake.set(true);
+  keepAwake.stopSync();
+  assert.strictEqual(keepAwake.status().on, false);
+  assert.deepStrictEqual(blockerStops, [10]);
+  // Calling stopSync again is a no-op.
+  keepAwake.stopSync();
+  assert.strictEqual(blockerStops.length, 1);
+});
+
+test('darwin falls back to managed caffeinate -dims when powerSaveBlocker is not injected', () => {
+  const { keepAwake, spawned, killed } = darwinHarness({ withBlocker: false });
+  assert.strictEqual(keepAwake.status().available, true);
+
+  const on = keepAwake.set(true);
+  assert.strictEqual(on.on, true);
+  assert.strictEqual(spawned.length, 1);
+  assert.strictEqual(spawned[0].cmd, 'caffeinate');
+  assert.deepStrictEqual(spawned[0].args, [...DARWIN_CAFFEINATE_ARGS]);
+
+  const off = keepAwake.set(false);
+  assert.strictEqual(off.on, false);
+  assert.deepStrictEqual(killed, [{ pid: 7700, sig: 'SIGTERM', via: 'proc.kill' }]);
+});
+
+test('darwin falls back to caffeinate -dims if powerSaveBlocker.start throws', () => {
+  const { keepAwake, spawned, blockerStarts } = darwinHarness({ withBlocker: true, blockerThrows: true });
+  const on = keepAwake.set(true);
+  assert.deepStrictEqual(blockerStarts, ['prevent-display-sleep']);
+  assert.strictEqual(on.on, true);
+  assert.strictEqual(spawned.length, 1);
+  assert.strictEqual(spawned[0].cmd, 'caffeinate');
+  assert.deepStrictEqual(spawned[0].args, ['-dims']);
+});
+
+test('darwin stopSync kills caffeinate via proc.kill or synchronous kill fallback', () => {
+  const a = darwinHarness({ withBlocker: false, procHasKill: true });
+  a.keepAwake.set(true);
+  a.keepAwake.stopSync();
+  assert.strictEqual(a.keepAwake.status().on, false);
+  assert.deepStrictEqual(a.killed, [{ pid: 7700, sig: 'SIGTERM', via: 'proc.kill' }]);
+
+  const b = darwinHarness({ withBlocker: false, procHasKill: false });
+  b.keepAwake.set(true);
+  b.keepAwake.stopSync();
+  assert.strictEqual(b.keepAwake.status().on, false);
+  assert.deepStrictEqual(b.killed, [{ cmd: 'kill', args: ['-TERM', '7700'], sync: true, via: 'execFileSync' }]);
+});
+
+test('darwin caffeinate external exit flips toggle off and notifies', () => {
+  const { keepAwake, spawned, changes } = darwinHarness({ withBlocker: false });
+  keepAwake.set(true);
+  spawned[0].proc.emit('exit', 0);
+  assert.strictEqual(keepAwake.status().on, false);
+  assert.strictEqual(changes.length, 1);
+  assert.strictEqual(changes[0].on, false);
 });
