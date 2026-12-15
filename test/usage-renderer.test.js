@@ -102,6 +102,14 @@ test('blockingWeekly: only a weekly at 100% blocks, only a 5h row', () => {
   assert.equal(blockingWeekly(five(10), undefined), null);
 });
 
+test('blockingWeekly: a weekly at its reserve cap blocks the 5h row too', () => {
+  const capped = acct('Greg', { reserve: { weekly: 70 } });
+  assert.equal(blockingWeekly(five(10), [five(10), week(73)], capped).percentUsed, 73);
+  assert.equal(blockingWeekly(five(10), [five(10), week(69)], capped), null);
+  assert.equal(blockingWeekly(five(10), [five(10), week(73)], acct('Onet')), null, 'no cap, no block below 100%');
+  assert.equal(blockingWeekly(five(10), [five(10), week(73)], acct('X', { reserve: { fiveHour: 70 } })), null, 'a 5h cap does not block via the week');
+});
+
 test('the Google grid uses the account column layout of Claude\'s multi-account rows', () => {
   const google = { providerId: 'antigravity', profileId: 'agy', account: 'mati@example.com', status: 'ok', limits: [five(20), week(40)] };
   const { sources, withAccount } = providerSources(google, google.limits);

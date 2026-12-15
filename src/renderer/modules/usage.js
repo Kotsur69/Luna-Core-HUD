@@ -308,16 +308,24 @@ function reserveDimState(row, groupSize) {
 
 /**
  * The spent weekly limit that makes a 5 h reading moot, or null. With the
- * week at 100% the 5 h room can't be used, so the tile dims that row.
+ * week at 100%, or at the account's weekly reserve cap (LunaCore stops using
+ * the account there too), the 5 h room can't be used, so the tile dims that row.
  * @param {object} limit the row's limit
  * @param {Array<object>} siblings every limit of the same account / source
+ * @param {object|null} [account] the row's account, for its reserve cap
  * @returns {object|null} the weekly limit doing the blocking
  */
-export function blockingWeekly(limit, siblings) {
+export function blockingWeekly(limit, siblings, account = null) {
   if (!limit || limit.window !== '5h' || !Array.isArray(siblings)) return null;
   const group = limitGroup(limit);
   return siblings.find((l) => l && l.window === 'weekly' && hasGenericLabel(l)
-    && limitGroup(l) === group && isExhausted(l)) || null;
+    && limitGroup(l) === group && (isExhausted(l) || isAtReserveCap(account, l))) || null;
+}
+
+/** A limit at or over the account's reserve cap for its window. */
+function isAtReserveCap(account, limit) {
+  const cap = reserveCapFor(account, limit);
+  return cap !== null && typeof limit.percentUsed === 'number' && limit.percentUsed >= cap;
 }
 
 function isDrawable(limit) {
@@ -347,7 +355,7 @@ export function groupUsageRows(sources) {
       if (!isDrawable(limit)) continue;
       const key = groupKey(limit);
       if (!byKey.has(key)) byKey.set(key, []);
-      byKey.get(key).push({ account, limit, blockedBy: blockingWeekly(limit, limits) });
+      byKey.get(key).push({ account, limit, blockedBy: blockingWeekly(limit, limits, account) });
     }
     const message = account ? accountMessageKey(account) : null;
     if (message) notices.push({ account, key: message });
