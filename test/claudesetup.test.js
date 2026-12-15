@@ -19,7 +19,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-const { createClaudeSetup, parseJsonOutput, validName, tokensOf, REPO_URL } = require('../src/claudesetup');
+const { createClaudeSetup, parseJsonOutput, validName, tokensOf, formatSwitcherCommand, REPO_URL } = require('../src/claudesetup');
 
 const ROOT = path.join(__dirname, '..');
 const REPO = path.resolve('/fake-home/.luna-setup-repo');
@@ -650,4 +650,56 @@ test('every preset that shows the profile switcher shows the setup widget right 
       if (at >= 0) assert.equal(ids[at + 1], 'setup', `${l.id}: setup should follow profile`);
     }
   }
+});
+
+// ---- macOS (darwin) vs Windows (win32) switcher support ---------------------
+
+test('darwin uses detached process groups and pgrep -x claude for running count', async () => {
+  const preview = json({ steps: [] });
+  const two = harness({ platform: 'darwin', handlers: { preview, pgrep: { stdout: '501\n502\n' } } });
+  const res = await two.setup.preview('minimal');
+  assert.equal(res.ok, true);
+  assert.equal(res.running, 2);
+  for (const c of two.calls) assert.equal(c.opts.detached, true, c.kind);
+  assert.deepEqual(two.calls.find((c) => c.kind === 'pgrep').args, ['-x', 'claude']);
+
+  const none = harness({ platform: 'darwin', handlers: { preview, pgrep: { error: 'no match', code: 1 } } });
+  assert.equal((await none.setup.preview('minimal')).running, 0);
+});
+
+test('formatSwitcherCommand builds POSIX syntax on darwin and PowerShell syntax on win32', () => {
+  const macCmd = formatSwitcherCommand(
+    '/Applications/LunaCore.app/Contents/MacOS/LunaCore',
+    '/Users/mati/.luna-setup-repo/tools/luna-setup.mjs',
+    ['use', 'lunawork', '--json', '--offline'],
+    { platform: 'darwin' },
+  );
+  assert.equal(
+    macCmd,
+    "ELECTRON_RUN_AS_NODE='1' '/Applications/LunaCore.app/Contents/MacOS/LunaCore' '/Users/mati/.luna-setup-repo/tools/luna-setup.mjs' use lunawork --json --offline",
+  );
+  assert.doesNotMatch(macCmd, /\$env:/);
+
+  const macExport = formatSwitcherCommand(
+    '/Applications/LunaCore.app/Contents/MacOS/LunaCore',
+    '/Users/mati/.luna-setup-repo/tools/luna-setup.mjs',
+    ['list', '--json'],
+    { platform: 'darwin', exportEnv: true },
+  );
+  assert.equal(
+    macExport,
+    "export ELECTRON_RUN_AS_NODE='1' && '/Applications/LunaCore.app/Contents/MacOS/LunaCore' '/Users/mati/.luna-setup-repo/tools/luna-setup.mjs' list --json",
+  );
+
+  const winCmd = formatSwitcherCommand(
+    'C:\\Program Files\\LunaCore\\LunaCore.exe',
+    'C:\\Users\\mati\\.luna-setup-repo\\tools\\luna-setup.mjs',
+    ['use', 'lunawork', '--json'],
+    { platform: 'win32' },
+  );
+  assert.equal(
+    winCmd,
+    "$env:ELECTRON_RUN_AS_NODE='1'; & 'C:\\Program Files\\LunaCore\\LunaCore.exe' 'C:\\Users\\mati\\.luna-setup-repo\\tools\\luna-setup.mjs' use lunawork --json",
+  );
+  assert.doesNotMatch(winCmd, /&&/);
 });

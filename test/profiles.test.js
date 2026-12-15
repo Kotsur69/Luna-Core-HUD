@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 
 const {
   normalizeProfile,
+  normalizeProfileCommand,
   getProfile,
   redactProfile,
   isLegacyCcrProfile,
@@ -339,4 +340,32 @@ test('normalizeProfile keeps lunaSync only as a real boolean true', () => {
 
 test('profileAuthKey also reads the FreeLLMAPI Codex key', () => {
   assert.equal(profileAuthKey({ FREELLM_API_KEY: 'f' }), 'f');
+});
+
+test('normalizeProfile and normalizeProfileCommand adapt Windows CLI commands on darwin without changing win32', () => {
+  assert.equal(
+    normalizeProfileCommand('C:\\Users\\mati\\.local\\bin\\claude.exe --model opus', { platform: 'darwin' }),
+    'claude --model opus',
+  );
+  assert.equal(normalizeProfileCommand('agy.exe', { platform: 'darwin' }), 'agy');
+  assert.equal(normalizeProfileCommand('/opt/homebrew/bin/claude', { platform: 'darwin' }), '/opt/homebrew/bin/claude');
+  assert.equal(normalizeProfileCommand('', { platform: 'darwin' }), '');
+
+  assert.equal(
+    normalizeProfileCommand('C:\\Users\\mati\\.local\\bin\\claude.exe --model opus', { platform: 'win32' }),
+    'C:\\Users\\mati\\.local\\bin\\claude.exe --model opus',
+  );
+  assert.equal(normalizeProfileCommand('agy.exe', { platform: 'win32' }), 'agy.exe');
+
+  const macProfile = normalizeProfile(
+    { id: 'synced', label: 'Synced', command: 'C:\\Users\\mati\\.local\\bin\\claude.exe', args: ['--continue'] },
+    { platform: 'darwin' },
+  );
+  assert.equal(macProfile.command, 'claude');
+
+  const winProfile = normalizeProfile(
+    { id: 'synced', label: 'Synced', command: 'C:\\Users\\mati\\.local\\bin\\claude.exe', args: ['--continue'] },
+    { platform: 'win32' },
+  );
+  assert.equal(winProfile.command, 'C:\\Users\\mati\\.local\\bin\\claude.exe');
 });

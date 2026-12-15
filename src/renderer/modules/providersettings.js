@@ -36,6 +36,8 @@ import {
   canTestConnection,
   portFromBaseUrl,
   testResultMessage,
+  platformNoteKey,
+  platformCliExample,
 } from './providerform.js';
 import { refreshProfileList } from './switchers.js';
 import { mountGatewaySettings } from './gatewaysettings.js';
@@ -211,11 +213,11 @@ function buildFormRow({ template, prefill, titleKey, titleParams, submitKey, onS
 
   const fields = templateFields(template);
 
+  const hostPlatform = typeof window !== 'undefined' && window.lunacore ? window.lunacore.platform : undefined;
+  const noteKey = platformNoteKey(template, hostPlatform);
   const note = document.createElement('p');
   note.className = 'hint';
-  if (template && template.wireVia === 'ccr') note.textContent = t('providers.note.ccr');
-  else if (template && template.wireVia === 'native') note.textContent = t('providers.note.native');
-  else if (template && template.autoModel) note.textContent = t('providers.note.autoModel');
+  if (noteKey) note.textContent = t(noteKey, { cli: platformCliExample(template, hostPlatform) });
   else note.hidden = true;
   li.appendChild(note);
 

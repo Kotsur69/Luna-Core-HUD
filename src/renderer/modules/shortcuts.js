@@ -156,6 +156,7 @@ export const SHORTCUT_GROUPS = [
         // exactly as undiscoverable as an unlisted chord would be.
         chords: [['/ask']],
         descKey: 'shortcuts.askTool',
+        macDescKey: 'shortcuts.askTool.mac',
         source: {
           file: 'src/renderer/modules/libraries.js',
           marker: 'isAskCommand(inputEl.value)',
@@ -172,17 +173,19 @@ export const SHORTCUT_GROUPS = [
         descKey: 'shortcuts.mark',
         source: {
           file: 'src/renderer/modules/terminals.js',
-          marker: 'event.ctrlKey && event.shiftKey && !event.altKey && arrow',
+          marker: 'isTerminalMarkChord(event)',
         },
       },
       {
         chords: [['Ctrl', 'C']],
         descKey: 'shortcuts.copySel',
+        macDescKey: 'shortcuts.copySel.mac',
         source: { file: 'src/renderer/modules/terminals.js', marker: 'isCopyChord' },
       },
       {
         chords: [['Ctrl', 'V']],
         descKey: 'shortcuts.pasteShot',
+        macDescKey: 'shortcuts.pasteShot.mac',
         source: {
           file: 'src/renderer/modules/terminals.js',
           marker: 'imageItem(event.clipboardData)',
@@ -254,18 +257,48 @@ export function flattenShortcuts() {
   return [FEATURED_SHORTCUT, ...SHORTCUT_GROUPS.flatMap((g) => g.rows)];
 }
 
+/** True on macOS (or when `platform` is explicitly 'darwin'). */
+export function isMacPlatform(platform) {
+  if (typeof platform === 'string' && platform) return platform === 'darwin';
+  return Boolean(typeof window !== 'undefined' && window.lunacore && window.lunacore.platform === 'darwin');
+}
+
+/** Maps a chord token to the target OS label ('Ctrl' -> 'Cmd' on macOS). */
+export function formatShortcutToken(token, platform) {
+  if (typeof token !== 'string') return token;
+  if (isMacPlatform(platform) && token === 'Ctrl') return 'Cmd';
+  return token;
+}
+
+/** Formats all chord alternatives for the target OS without mutating the source array. */
+export function formatChordsForPlatform(chords, platform) {
+  return chords.map((alt) => alt.map((token) => formatShortcutToken(token, platform)));
+}
+
+/** Picks the macOS-specific description key when defined and running on darwin. */
+export function descKeyForPlatform(row, platform) {
+  if (row && typeof row.macDescKey === 'string' && isMacPlatform(platform)) return row.macDescKey;
+  return row.descKey;
+}
+
+/** Picks the footer note key for the target OS. */
+export function macNoteKeyForPlatform(platform) {
+  return isMacPlatform(platform) ? 'shortcuts.macNote.mac' : 'shortcuts.macNote';
+}
+
 /** One <kbd>, its text either a literal token or a localized `{ t }` token. */
-function kbd(token) {
+function kbd(token, platform) {
   const el = document.createElement('kbd');
-  el.textContent = typeof token === 'string' ? token : t(token.t);
+  const mapped = formatShortcutToken(token, platform);
+  el.textContent = typeof mapped === 'string' ? mapped : t(mapped.t);
   return el;
 }
 
 /** A chord cell: `<kbd>+<kbd>` per alternative, alternatives split by `/`. */
-function chordCell(chords) {
+function chordCell(chords, platform) {
   const cell = document.createElement('span');
   cell.className = 'shortcuts__keys';
-  chords.forEach((alt, ai) => {
+  formatChordsForPlatform(chords, platform).forEach((alt, ai) => {
     if (ai > 0) {
       const or = document.createElement('span');
       or.className = 'shortcuts__or';
@@ -279,14 +312,14 @@ function chordCell(chords) {
         plus.textContent = '+';
         cell.appendChild(plus);
       }
-      cell.appendChild(kbd(token));
+      cell.appendChild(kbd(token, platform));
     });
   });
   return cell;
 }
 
 /** The featured row: same chord cell, bigger and tinted, with a one-line hint. */
-function featuredSection() {
+function featuredSection(platform) {
   const section = document.createElement('div');
   section.className = 'shortcuts__group shortcuts__featured';
 
@@ -300,12 +333,12 @@ function featuredSection() {
   text.className = 'shortcuts__desc';
   const desc = document.createElement('strong');
   desc.className = 'shortcuts__featured-desc';
-  desc.textContent = t(FEATURED_SHORTCUT.descKey);
+  desc.textContent = t(descKeyForPlatform(FEATURED_SHORTCUT, platform));
   const hint = document.createElement('span');
   hint.className = 'shortcuts__featured-hint';
   hint.textContent = t(FEATURED_SHORTCUT.hintKey);
   text.append(desc, hint);
-  line.append(chordCell(FEATURED_SHORTCUT.chords), text);
+  line.append(chordCell(FEATURED_SHORTCUT.chords, platform), text);
 
   section.append(title, line);
   return section;
@@ -313,8 +346,9 @@ function featuredSection() {
 
 /** Builds the whole list into `container` (cleared first). */
 function render(container) {
+  const platform = typeof window !== 'undefined' && window.lunacore ? window.lunacore.platform : undefined;
   container.textContent = '';
-  container.appendChild(featuredSection());
+  container.appendChild(featuredSection(platform));
 
   for (const group of SHORTCUT_GROUPS) {
     const section = document.createElement('div');
@@ -331,9 +365,9 @@ function render(container) {
 
       const desc = document.createElement('span');
       desc.className = 'shortcuts__desc';
-      desc.textContent = t(row.descKey);
+      desc.textContent = t(descKeyForPlatform(row, platform));
 
-      line.append(chordCell(row.chords), desc);
+      line.append(chordCell(row.chords, platform), desc);
       section.appendChild(line);
     }
 
@@ -342,7 +376,7 @@ function render(container) {
 
   const note = document.createElement('p');
   note.className = 'shortcuts__note';
-  note.textContent = t('shortcuts.macNote');
+  note.textContent = t(macNoteKeyForPlatform(platform));
   container.appendChild(note);
 }
 
