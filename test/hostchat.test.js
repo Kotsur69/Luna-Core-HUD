@@ -570,3 +570,221 @@ test('J-M6: a throwing onSessionsChanged never strands a session slot', async ()
   children[0].finish(1);
   assert.deepEqual(host.sessions(), []);
 });
+
+// ---- macOS (darwin) support ------------------------------------------------
+
+test('darwin: claudePath resolves Homebrew, ~/.local/bin, and login-shell PATH, refusing repo dirs', () => {
+  // Finds Homebrew even when launchd's minimal PATH lacks it.
+  assert.equal(
+    chat.claudePath(
+      { PATH: '/usr/bin:/bin', HOME: '/Users/dev' },
+      '/Users/dev/Documents/Repos/luna',
+      {
+        platform: 'darwin',
+        loginShell: false,
+        isFile: (f) => f === '/opt/homebrew/bin/claude',
+      },
+    ),
+    '/opt/homebrew/bin/claude',
+  );
+
+  // Finds ~/.local/bin/claude via homeDir fallback.
+  assert.equal(
+    chat.claudePath(
+      { PATH: '/usr/bin:/bin' },
+      '/Users/dev/Documents/Repos/luna',
+      {
+        platform: 'darwin',
+        homeDir: '/Users/dev',
+        loginShell: false,
+        isFile: (f) => f === '/Users/dev/.local/bin/claude',
+      },
+    ),
+    '/Users/dev/.local/bin/claude',
+  );
+
+  // Uses login-shell PATH via stubbed execFileSync (e.g. nvm/mise/asdf install).
+  const shellCalls = [];
+  const nvmClaude = '/Users/dev/.nvm/versions/node/v22/bin/claude';
+  assert.equal(
+    chat.claudePath(
+      { PATH: '/usr/bin:/bin', HOME: '/Users/dev', SHELL: '/bin/zsh' },
+      '/Users/dev/Documents/Repos/luna',
+      {
+        platform: 'darwin',
+        execFileSync: (bin, args) => {
+          shellCalls.push({ bin, args });
+          return '/Users/dev/.nvm/versions/node/v22/bin:/usr/bin:/bin\n';
+        },
+        isFile: (f) => f === nvmClaude,
+      },
+    ),
+    nvmClaude,
+  );
+  assert.equal(shellCalls.length, 1);
+  assert.equal(shellCalls[0].bin, '/bin/zsh');
+  assert.deepEqual(shellCalls[0].args, ['-ilc', 'printf %s "$PATH"']);
+
+  // Refuses binaries inside cwd (including ..-prefixed subdir), .cmd shims, and Windows paths.
+  const repoFiles = new Set([
+    '/Users/dev/repo/claude',
+    '/Users/dev/repo/bin/claude',
+    '/Users/dev/repo/..evil/claude',
+    '/opt/homebrew/bin/claude.cmd',
+    'C:\\bin\\claude.exe',
+  ]);
+  assert.equal(
+    chat.claudePath(
+      { PATH: '/Users/dev/repo:/Users/dev/repo/bin:/Users/dev/repo/..evil:C:\\bin' },
+      '/Users/dev/repo',
+      {
+        platform: 'darwin',
+        homeDir: '/Users/dev',
+        loginShell: false,
+        isFile: (f) => repoFiles.has(f),
+      },
+    ),
+    null,
+  );
+});
+
+test('darwin: claudeLaunch uses POSIX argv array directly without cmd.exe', () => {
+  const args = chat.chatArgs({ model: 'sonnet', mode: 'plan', sessionId: SID });
+  assert.deepEqual(
+    chat.claudeLaunch('/opt/homebrew/bin/claude', args, {}, { platform: 'darwin' }),
+    { file: '/opt/homebrew/bin/claude', args, verbatim: false, env: {} },
+  );
+  // Even a file ending in .cmd is never routed through cmd.exe on darwin.
+  assert.deepEqual(
+    chat.claudeLaunch('/usr/local/bin/claude.cmd', args, {}, { platform: 'darwin' }),
+    { file: '/usr/local/bin/claude.cmd', args, verbatim: false, env: {} },
+  );
+});
+
+test('darwin: killTree walks descendants via platform.killTree and falls back to child.kill()', async () => {
+  const execCalls = [];
+  const killCalls = [];
+  const child = { pid: 5000, killed: 0, kill() { this.killed++; } };
+  const fakeExec = (bin, args, _opts, cb) => {
+    execCalls.push([bin, args]);
+    if (args[1] === '5000') return cb(null, '5001\n5002\n', '');
+    return cb(null, '', '');
+  };
+  const fakeKill = (pid, sig) => {
+    killCalls.push([pid, sig]);
+    if (pid === -5000) throw Object.assign(new Error('not group leader'), { code: 'ESRCH' });
+  };
+
+  const okRes = await chat.killTree(child, { platform: 'darwin', execFile: fakeExec, killImpl: fakeKill });
+  assert.equal(okRes.ok, true);
+  assert.equal(child.killed, 0);
+  assert.ok(execCalls.every(([bin]) => bin === 'pgrep'));
+  assert.deepEqual(killCalls, [
+    [-5000, 'SIGKILL'],
+    [5000, 'SIGKILL'],
+    [5001, 'SIGKILL'],
+    [5002, 'SIGKILL'],
+  ]);
+
+  // Failure in platform.killTree falls back to direct child.kill().
+  const failRes = await chat.killTree(child, {
+    platform: 'darwin',
+    execFile: (_bin, _args, _opts, cb) => cb(null, '', ''),
+    killImpl: () => {
+      throw Object.assign(new Error('no perm'), { code: 'EPERM' });
+    },
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(child.killed, 1);
+});
+
+test('darwin: createHostChat spawns POSIX claude with shell:false, relative POSIX shownPath, and signal exit', async () => {
+  const macRepo = '/Users/dev/Documents/Repos/luna';
+  const { host, spawns, children, events, notes } = setup({
+    platform: 'darwin',
+    repoDir: (id) => (id === 'luna' ? macRepo : null),
+    claudePath: () => '/opt/homebrew/bin/claude',
+    env: () => ({ PATH: '/opt/homebrew/bin:/usr/bin:/bin', HOME: '/Users/dev' }),
+  });
+
+  const res = await host.handlers['chat.start']({ repoId: 'luna', prompt: 'Check macOS' });
+  assert.deepEqual(res, { status: 'started', sessionId: SID });
+  assert.equal(spawns[0].cmd, '/opt/homebrew/bin/claude');
+  assert.equal(spawns[0].opts.cwd, macRepo);
+  assert.equal(spawns[0].opts.shell, false);
+  assert.equal('windowsVerbatimArguments' in spawns[0].opts, false);
+
+  children[0].say({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: `${macRepo}/src/hostchat.js` } },
+        { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/Users/dev/.ssh/id_ed25519' } },
+      ],
+    },
+  });
+  await tick();
+  const tools = events.filter((e) => e[1] === 'tool').map((e) => e[2]);
+  assert.deepEqual(tools, [
+    { id: 't1', name: 'Read', summary: 'src/hostchat.js' },
+    { id: 't2', name: 'Read', summary: 'id_ed25519' },
+  ]);
+
+  // POSIX signal termination reports the signal cleanly instead of "exit null".
+  children[0].emit('exit', null, 'SIGKILL');
+  children[0].emit('close', null, 'SIGKILL');
+  assert.deepEqual(events.at(-1)[2], { status: 'error', reason: 'signal SIGKILL' });
+  assert.deepEqual(notes, [['failed', SID]]);
+  assert.deepEqual(host.sessions(), []);
+});
+
+test('darwin: stopAll returns a promise awaiting async killTree so headless shutdown does not orphan claude', async () => {
+  let resolveKill;
+  const killPromise = new Promise((r) => {
+    resolveKill = r;
+  });
+  let killFinished = false;
+  const killedPids = [];
+  const { host } = setup({
+    platform: 'darwin',
+    repoDir: () => '/Users/dev/Documents/Repos/luna',
+    claudePath: () => '/opt/homebrew/bin/claude',
+    spawn: () => {
+      const c = fakeChild();
+      c.pid = 7777;
+      return c;
+    },
+    killTree: (c) => {
+      killedPids.push(c.pid);
+      return killPromise.then(() => {
+        killFinished = true;
+        return { ok: true };
+      });
+    },
+  });
+
+  await host.handlers['chat.start']({ repoId: 'luna', prompt: 'run' });
+  const stopping = host.stopAll();
+  assert.deepEqual(killedPids, [7777]);
+  assert.deepEqual(host.sessions(), []);
+  assert.equal(typeof stopping?.then, 'function');
+  assert.equal(killFinished, false);
+  resolveKill();
+  await stopping;
+  assert.equal(killFinished, true);
+});
+
+test('darwin: claudePath respects loginShell:false even when execFileSync is provided', () => {
+  const hit = chat.claudePath(
+    { PATH: '/usr/bin:/bin' },
+    '/Users/dev/repo',
+    {
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      loginShell: false,
+      execFileSync: () => assert.fail('loginShell:false must not invoke execFileSync'),
+      isFile: (f) => f === '/usr/local/bin/claude',
+    },
+  );
+  assert.equal(hit, '/usr/local/bin/claude');
+});

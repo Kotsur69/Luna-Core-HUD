@@ -28,6 +28,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { plainFs } = require('./plainFs');
+const { resolvePlatform } = require('./platform');
+const { macFallbackPaths, mergePathEntries } = require('./shellPath');
 
 const { validRemote } = require('./projectsync');
 const { REPO_OWNER } = require('./update');
@@ -56,21 +58,51 @@ function readOwners(raw) {
   return list && list.length ? list : [...DEFAULT_OWNERS];
 }
 
+/** Default repos root for a platform (`~/source/repos`). */
+function defaultReposRoot({ platform = process.platform, homeDir = os.homedir() } = {}) {
+  const p = resolvePlatform(platform) === 'win32' ? path.win32 : path.posix;
+  return p.join(homeDir, 'source', 'repos');
+}
+
+/**
+ * host.local.json -> optional custom reposRoot (absolute path or `~/...`),
+ * falling back to `defaultReposRoot`. Rejects Windows drive paths on darwin.
+ */
+function readReposRoot(raw, { platform = process.platform, homeDir = os.homedir() } = {}) {
+  const targetPlatform = resolvePlatform(platform);
+  const p = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const fallback = defaultReposRoot({ platform: targetPlatform, homeDir });
+  if (!raw || typeof raw.reposRoot !== 'string') return fallback;
+  const trimmed = raw.reposRoot.trim();
+  if (!trimmed || trimmed.length > 1024 || trimmed.includes('\0')) return fallback;
+  let candidate = trimmed;
+  if (candidate === '~') candidate = homeDir;
+  else if (candidate.startsWith('~/') || (targetPlatform === 'win32' && candidate.startsWith('~\\'))) {
+    const sepRe = targetPlatform === 'win32' ? /[\\/]+/ : /\/+/;
+    const rest = candidate.slice(2).split(sepRe).filter(Boolean);
+    candidate = p.join(homeDir, ...rest);
+  }
+  if (!p.isAbsolute(candidate)) return fallback;
+  return p.normalize(candidate);
+}
+
 /** host.local.json -> extra folders phone chats may run in (absolute paths only). */
-function readChatDirs(raw) {
+function readChatDirs(raw, { platform = process.platform } = {}) {
+  const p = resolvePlatform(platform) === 'win32' ? path.win32 : path.posix;
   const list = raw && Array.isArray(raw.chatDirs) ? raw.chatDirs : [];
-  return list.filter((d) => typeof d === 'string' && d.length <= 1024 && path.isAbsolute(d));
+  return list.filter((d) => typeof d === 'string' && d.length <= 1024 && !d.includes('\0') && p.isAbsolute(d));
 }
 
 /**
  * Whether `dir` is `root` itself (only when `allowSelf`) or inside it. Both
- * must already be real paths (fs.realpathSync): a junction in the repo list
- * would otherwise pass as a child of the root while pointing anywhere.
+ * must already be real paths (fs.realpathSync): a junction or symlink in the
+ * repo list would otherwise pass as a child of the root while pointing anywhere.
  */
-function isInside(root, dir, allowSelf) {
-  const rel = path.relative(root, dir);
+function isInside(root, dir, allowSelf, { platform = process.platform } = {}) {
+  const p = resolvePlatform(platform) === 'win32' ? path.win32 : path.posix;
+  const rel = p.relative(root, dir);
   if (!rel) return allowSelf;
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
+  return !rel.startsWith('..') && !p.isAbsolute(rel);
 }
 
 const OUTSIDE = 'refused: repo outside the repos root';
@@ -97,10 +129,28 @@ async function removeClonedFolder(target) {
 /** A failed clone -> the status the phone shows. */
 const failureOf = (err) => (AUTH_RE.test(`${(err && err.stderr) || ''} ${(err && err.message) || ''}`) ? 'failed: auth' : 'failed: other');
 
+/** Builds the env for `git clone`, adding macOS CLI fallback dirs on darwin. */
+function gitEnvFor(baseEnv, { platform, homeDir }) {
+  const env = { ...(baseEnv || process.env) };
+  if (platform === 'darwin') {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+    const home =
+      typeof homeDir === 'string' && homeDir.trim()
+        ? homeDir.trim()
+        : (typeof env.HOME === 'string' && env.HOME.trim()) || os.homedir();
+    env[key] = mergePathEntries([env[key] || '', ...macFallbackPaths(home)], ':');
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  return env;
+}
+
 /**
  * @param {{
  *   execFile: Function,                 child_process.execFile (or a fake)
+ *   platform?: string,                  target OS ('win32' | 'darwin' | 'linux')
+ *   homeDir?: string,                   user home directory for defaults
  *   reposRoot?: string,                 ~/source/repos
+ *   env?: object|(() => object),        env for git clone
  *   owners?: () => string[],            the allow-list (readOwners of host.local.json)
  *   chatDirs?: () => string[],          host-local folders chats may use besides the root
  *   realpath?: (p: string) => string,   fs.realpathSync (throws when missing)
@@ -113,27 +163,44 @@ const failureOf = (err) => (AUTH_RE.test(`${(err && err.stderr) || ''} ${(err &&
  */
 function createHostRepos({
   execFile,
-  reposRoot = path.join(os.homedir(), 'source', 'repos'),
+  platform = process.platform,
+  homeDir = os.homedir(),
+  reposRoot,
+  env,
   owners = () => [...DEFAULT_OWNERS],
   chatDirs = () => [],
-  realpath = (p) => fs.realpathSync(p),
+  realpath,
   exists = (p) => fs.existsSync(p),
   mkdir = (p) => fs.mkdirSync(p, { recursive: true }),
   claimTarget = (p) => fs.mkdirSync(p),
   removeOwn = removeClonedFolder,
   log = (line) => console.error(line),
 }) {
+  const targetPlatform = resolvePlatform(platform);
+  const pathMod = targetPlatform === 'win32' ? path.win32 : path.posix;
+  const resolveRealpath =
+    realpath ||
+    (targetPlatform === 'darwin' && typeof fs.realpathSync.native === 'function'
+      ? (p) => fs.realpathSync.native(p)
+      : (p) => fs.realpathSync(p));
+  const resolvedRoot = reposRoot || defaultReposRoot({ platform: targetPlatform, homeDir });
   let statuses = new Map(); // project id -> last clone status
   let busy = null;
 
-  const targetOf = (name) => path.join(reposRoot, name);
+  const targetOf = (name) => pathMod.join(resolvedRoot, name);
 
   function gitClone(url, target) {
+    const baseEnv = typeof env === 'function' ? env() : env;
     return new Promise((resolve, reject) => {
       execFile(
         'git',
         ['clone', '--', url, target],
-        { timeout: CLONE_TIMEOUT_MS, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+        {
+          timeout: CLONE_TIMEOUT_MS,
+          shell: false,
+          windowsHide: true,
+          env: gitEnvFor(baseEnv, { platform: targetPlatform, homeDir }),
+        },
         (err, _stdout, stderr) => (err ? reject(Object.assign(err, { stderr: String(stderr || '') })) : resolve()),
       );
     });
@@ -149,7 +216,7 @@ function createHostRepos({
     const target = targetOf(r.name);
     if (exists(target)) return { status: 'skipped: folder exists', dir: target };
     try {
-      mkdir(reposRoot);
+      mkdir(resolvedRoot);
       // A non-recursive mkdir is the proof of ownership: it fails when the
       // folder appeared since the check above, so only a folder this clone
       // created is ever removed below. git clones into an empty folder fine.
@@ -210,7 +277,7 @@ function createHostRepos({
 
   const realOrNull = (p) => {
     try {
-      return realpath(p);
+      return resolveRealpath(p);
     } catch {
       return null; // gone or unreadable: it can't contain anything
     }
@@ -222,8 +289,8 @@ function createHostRepos({
     if (!dir) return { error: 'refused: unknown repo' };
     const real = realOrNull(dir);
     if (!real) return { error: 'refused: unknown repo' };
-    const root = realOrNull(reposRoot);
-    if (root && isInside(root, real, false)) return { dir: real };
+    const root = realOrNull(resolvedRoot);
+    if (root && isInside(root, real, false, { platform: targetPlatform })) return { dir: real };
     let extra = [];
     try {
       extra = chatDirs();
@@ -232,7 +299,7 @@ function createHostRepos({
     }
     for (const d of Array.isArray(extra) ? extra : []) {
       const allowed = typeof d === 'string' ? realOrNull(d) : null;
-      if (allowed && isInside(allowed, real, true)) return { dir: real };
+      if (allowed && isInside(allowed, real, true, { platform: targetPlatform })) return { dir: real };
     }
     return { error: OUTSIDE, real };
   }
@@ -274,4 +341,4 @@ function createHostRepos({
   };
 }
 
-module.exports = { createHostRepos, parseRemote, readOwners, readChatDirs, isInside, validName, failureOf, removeClonedFolder, DEFAULT_OWNERS };
+module.exports = { createHostRepos, parseRemote, readOwners, readChatDirs, readReposRoot, defaultReposRoot, isInside, validName, failureOf, removeClonedFolder, DEFAULT_OWNERS };

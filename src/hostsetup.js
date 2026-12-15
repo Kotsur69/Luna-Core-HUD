@@ -14,6 +14,16 @@
 
 'use strict';
 
+const { resolvePlatform } = require('./platform');
+
+/** Human-readable OS label for host registration UI and logs. */
+function hostPlatformLabel(platform) {
+  const p = resolvePlatform(platform);
+  if (p === 'darwin') return 'macOS';
+  if (p === 'win32') return 'Windows';
+  return 'Linux';
+}
+
 /** 'no-cloud' | 'login' | 'pair' | 'ready'. */
 function decideSetup({ configured, loggedIn, paired }) {
   if (!configured) return 'no-cloud';
@@ -99,9 +109,16 @@ const spacedCode = (code) => `${code.slice(0, 3)} ${code.slice(3)}`;
 
 /**
  * The confirm dialog on this machine's screen. Resolves true only on Confirm.
- * @param {{dialog: object, lang: string, machine: string, code: string, label: string}} opts
+ * On macOS (`darwin`), brings a dock-hidden headless host app to the foreground
+ * before showing the alert, and omits Windows-only `noLink`.
+ * @param {{dialog: object, lang: string, machine: string, code: string, label: string,
+ *   app?: {focus?: Function}, platform?: string}} opts
  */
-async function confirmPairing({ dialog, lang, machine, code, label }) {
+async function confirmPairing({ dialog, lang, machine, code, label, app, platform = process.platform }) {
+  const targetPlatform = resolvePlatform(platform);
+  if (targetPlatform === 'darwin' && app && typeof app.focus === 'function') {
+    app.focus({ steal: true });
+  }
   const { response } = await dialog.showMessageBox({
     type: 'question',
     title: hostText(lang, 'pairTitle'),
@@ -110,9 +127,9 @@ async function confirmPairing({ dialog, lang, machine, code, label }) {
     buttons: [hostText(lang, 'pairConfirm'), hostText(lang, 'pairReject')],
     defaultId: 1,
     cancelId: 1,
-    noLink: true,
+    ...(targetPlatform === 'win32' ? { noLink: true } : {}),
   });
   return response === 0;
 }
 
-module.exports = { decideSetup, hostText, langOf, setupLine, spacedCode, confirmPairing, STRINGS };
+module.exports = { decideSetup, hostText, langOf, setupLine, spacedCode, confirmPairing, hostPlatformLabel, STRINGS };

@@ -1,8 +1,8 @@
 // ============================================================================
 // LunaCore - a host's heartbeat and menu over the cloud (main + phone)
 // ----------------------------------------------------------------------------
-// docs/done_docs/DONE_REMOTE_HOST_PLAN.md, slice H1. A PC in host mode puts its `host`
-// snapshot every 30 s: what the phone may pick from on that host.
+// docs/done_docs/DONE_REMOTE_HOST_PLAN.md, slice H1. A host (Windows or macOS)
+// in host mode puts its `host` snapshot every 30 s: what the phone may pick from on that host.
 //
 //   {v, at, version, os, default, godmode, memory, repos: [{id, key, name, cloned, status}],
 //    skills, commands, mcp, sessions}
@@ -174,4 +174,4 @@ function hostsFrom(rows, now = Date.now()) {
   return [...byMachine.values()].sort((a, b) => Number(b.online) - Number(a.online) || a.machine.localeCompare(b.machine));
 }
 
-module.exports = { hostSnapshot, parseHostPeer, hostsFrom, isOnline, VERSION, HEARTBEAT_MS, ONLINE_MS, MAX_REPOS, MAX_NAMES, CLONE_STATUS };
+module.exports = { hostSnapshot, parseHostPeer, hostsFrom, isOnline, VERSION, HEARTBEAT_MS, ONLINE_MS, MAX_REPOS, MAX_NAMES, CLONE_STATUS, OS_LIST };
