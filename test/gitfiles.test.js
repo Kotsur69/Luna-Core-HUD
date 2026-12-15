@@ -221,3 +221,18 @@ test('realPathInsideCwd refuses a path through a link whose target does not exis
   assert.equal(await realPathInsideCwd(repo, 'dangling/file.txt'), false);
   assert.equal(await realPathInsideCwd(repo, 'dangling'), false);
 });
+
+test('realPathInsideCwd handles POSIX non-existent paths and macOS /var vs /private/var canonical paths', async (t) => {
+  assert.equal(readUntrackedLineCount('/nonexistent/mac/path/missing.txt'), 0);
+  const { repo, outside, link } = makeSandbox(t);
+  const realFile = await fs.promises.realpath(path.join(repo, 'src', 'main.js'));
+  // On macOS, repo lives under /var/folders/... while realFile starts with /private/var/folders/...
+  assert.equal(await realPathInsideCwd(repo, realFile), true);
+  // An outside file stays refused even when passed as a canonical /private/var path.
+  const realOutside = await fs.promises.realpath(path.join(outside, 'secret.txt'));
+  assert.equal(await realPathInsideCwd(repo, realOutside), false);
+  if (link(path.join(outside, 'secret.txt'), path.join(repo, 'escape.txt'), 'file')) {
+    const realRepo = await fs.promises.realpath(repo);
+    assert.equal(await realPathInsideCwd(repo, path.join(realRepo, 'escape.txt')), false);
+  }
+});

@@ -156,7 +156,7 @@ function stringifyResult(content) {
  * @returns {{ text: string, truncated: boolean, omittedLines: number }}
  */
 function truncateResult(text) {
-  const str = stringifyResult(text) || '';
+  const str = (stringifyResult(text) || '').replace(/\r\n/g, '\n');
   let cut = str;
   const lines = str.split('\n');
   if (lines.length > MAX_RESULT_LINES) cut = lines.slice(0, MAX_RESULT_LINES).join('\n');

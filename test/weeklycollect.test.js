@@ -82,6 +82,24 @@ test('minimalEnv keeps PATH and drops tokens and GIT_* overrides', () => {
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.GIT_DIR, undefined);
   assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+
+  // darwin keeps POSIX vars (TMPDIR, XDG_CONFIG_HOME, LC_ALL) and excludes Windows env vars.
+  const macEnv = minimalEnv(
+    { PATH: '/opt/homebrew/bin', HOME: '/Users/mati', TMPDIR: '/var/tmp', XDG_CONFIG_HOME: '/Users/mati/.config', LC_ALL: 'en_US.UTF-8', USERPROFILE: 'C:\\Users\\x', SystemRoot: 'C:\\Windows', windir: 'C:\\Windows' },
+    'darwin',
+  );
+  assert.equal(macEnv.TMPDIR, '/var/tmp');
+  assert.equal(macEnv.XDG_CONFIG_HOME, '/Users/mati/.config');
+  assert.equal(macEnv.LC_ALL, 'en_US.UTF-8');
+  assert.equal(macEnv.USERPROFILE, undefined);
+  assert.equal(macEnv.SystemRoot, undefined);
+  assert.equal(macEnv.windir, undefined);
+
+  // win32 retains Windows system vars.
+  const winEnv = minimalEnv({ PATH: 'C:\\bin', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\mati', TMPDIR: '/tmp' }, 'win32');
+  assert.equal(winEnv.SystemRoot, 'C:\\Windows');
+  assert.equal(winEnv.USERPROFILE, 'C:\\Users\\mati');
+  assert.equal(winEnv.TMPDIR, undefined);
 });
 
 test('githubWeek: low output vs the 4-week average and quiet days', () => {

@@ -43,8 +43,9 @@ const HOOK_TIMEOUT_S = 2;
  * tab (--strict-mcp-config), --bare, or a profile with its own --settings.
  */
 const SETTINGS_DECIDED = /(^|\s)(--strict-mcp-config|--bare|--settings)(\s|=|$)/;
-/** Characters that would break the single-quoted shell argument (U+2018-U+201B: PowerShell quotes). */
-const UNQUOTABLE_RE = /['`\r\n‘-‛]/;
+/** Characters that would break single-quoted shell args (POSIX sh/zsh + PowerShell smart quotes U+2018-U+201B). */
+// eslint-disable-next-line no-control-regex
+const UNQUOTABLE_RE = /[\x00-\x1f\x7f'`‘-‛]/;
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9]{16,256}$/;
 const RECALL_URL_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/recall$/;

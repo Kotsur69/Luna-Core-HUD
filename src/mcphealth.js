@@ -42,6 +42,7 @@ const path = require('path');
 const os = require('os');
 const readline = require('readline');
 const { spawn } = require('child_process');
+const { claudeProjectsDir } = require('./observerPaths');
 
 // How long since the last call before a server is worth a second look. A week
 // covers "I only use it on that project"; a month is the point where the honest
@@ -59,7 +60,7 @@ function configFile(home = os.homedir()) {
   return path.join(home, '.claude.json');
 }
 function projectsDir(home = os.homedir()) {
-  return path.join(home, '.claude', 'projects');
+  return claudeProjectsDir({ homeDir: home });
 }
 
 /** Safe read + JSON parse. Returns null when missing or invalid. */
@@ -139,7 +140,9 @@ function collectServers(config, { projectMcpJson = {} } = {}) {
   const projects = isPlainObject(cfg.projects) ? cfg.projects : {};
   for (const [dir, p] of Object.entries(projects)) {
     if (!isPlainObject(p)) continue;
-    const label = path.basename(dir) || dir;
+    // Split on both separators so Windows project keys in synced configs still
+    // produce a clean folder label on macOS/Linux (and vice versa).
+    const label = String(dir).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
 
     // Three separate disable lists, because Claude Code tracks servers from
     // config and servers from a repo's .mcp.json differently.
@@ -503,16 +506,16 @@ function handshake(command, args, timeoutMs) {
 function spawnPlan(command, args = [], platform = process.platform) {
   const argv = Array.isArray(args) ? args : [];
   // An explicit path or a real .exe needs none of this.
-  if (platform !== 'win32' || path.extname(command)) return { file: command, args: argv };
+  if (platform !== 'win32' || path.win32.extname(command)) return { file: command, args: argv };
   return { file: 'cmd.exe', args: ['/c', command, ...argv] };
 }
 
 /** Handshakes one stdio server. */
-function probeServer(server, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+function probeServer(server, { timeoutMs = PROBE_TIMEOUT_MS, platform = process.platform } = {}) {
   if (!server || server.transport !== 'stdio' || !server.command) {
     return Promise.resolve({ ok: false, reason: 'remote', tools: null, ms: 0 });
   }
-  const plan = spawnPlan(server.command, server.args);
+  const plan = spawnPlan(server.command, server.args, platform);
   return handshake(plan.file, plan.args, timeoutMs);
 }
 
@@ -523,6 +526,8 @@ module.exports = {
   getMcpHealth,
   probeServer,
   spawnPlan,
+  configFile,
+  projectsDir,
   mineUsage,
   collectServers,
   normalizeServer,

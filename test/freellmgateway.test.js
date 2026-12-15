@@ -83,12 +83,35 @@ test('gatewayState maps probe outcomes to up / not-running / not-installed', () 
   assert.equal(gatewayState(null), 'not-installed');
 });
 
-test('isGatewayInstalled checks the desktop install folders', () => {
+test('isGatewayInstalled checks the desktop install folders on win32 and darwin', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', ProgramFiles: 'C:\\Program Files' };
-  const target = path.join(env.LOCALAPPDATA, 'Programs', 'FreeLLMAPI');
+  const target = path.win32.join(env.LOCALAPPDATA, 'Programs', 'FreeLLMAPI');
   assert.equal(isGatewayInstalled({ env, platform: 'win32', exists: (p) => p === target }), true);
   assert.equal(isGatewayInstalled({ env, platform: 'win32', exists: () => false }), false);
   assert.equal(isGatewayInstalled({ env, platform: 'win32', exists: () => { throw new Error('x'); } }), false);
+
+  // macOS: Applications bundles, Library/Application Support, and Homebrew/local binaries.
+  assert.equal(
+    isGatewayInstalled({ platform: 'darwin', homeDir: '/Users/mati', exists: (p) => p === '/Applications/FreeLLMAPI.app' }),
+    true,
+  );
+  assert.equal(
+    isGatewayInstalled({ platform: 'darwin', homeDir: '/Users/mati', exists: (p) => p === '/Users/mati/Applications/FreeLLMAPI.app' }),
+    true,
+  );
+  assert.equal(
+    isGatewayInstalled({
+      platform: 'darwin',
+      homeDir: '/Users/mati',
+      exists: (p) => p === '/Users/mati/Library/Application Support/FreeLLMAPI',
+    }),
+    true,
+  );
+  assert.equal(
+    isGatewayInstalled({ platform: 'darwin', homeDir: '/Users/mati', exists: (p) => p === '/opt/homebrew/bin/freellmapi' }),
+    true,
+  );
+  assert.equal(isGatewayInstalled({ platform: 'darwin', homeDir: '/Users/mati', exists: () => false }), false);
 });
 
 test('probeGateway: any HTTP answer is up, a refused connection is not', async () => {

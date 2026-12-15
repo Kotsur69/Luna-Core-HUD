@@ -52,8 +52,8 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { PROJECTS_DIR: CLAUDE_PROJECTS_DIR } = require('./observerPaths');
 const { readDoc, writeAtomic } = require('./projectsync');
 const { GLOBAL, projectFromRepoKey } = require('./memoryrecord');
 const { scan, writeRecord } = require('./memorystore');
@@ -93,7 +93,6 @@ const MAX_READ_BYTES = 4 * 1024 * 1024;
 /** A piece with less than this to say is not worth a model call. */
 const MIN_DIGEST_CHARS = 600;
 const MAX_TRACKED = 500;
-const CLAUDE_PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 const NEWLINE = 0x0a;
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -127,13 +126,27 @@ function staysUnder(file, root) {
   if (!st.isFile()) return false;
   const real = fs.realpathSync.native(file);
   const realRoot = fs.realpathSync.native(root);
-  return isUnder(real, realRoot) && samePath(path.relative(realRoot, real), path.relative(root, file));
+  if (!isUnder(real, realRoot)) return false;
+  const realRel = path.relative(realRoot, real);
+  // Compare relative paths against both the lexical root and realRoot so macOS
+  // /var -> /private/var (and /tmp -> /private/tmp) prefix differences pass
+  // while intermediate symlinks INSIDE the root are still refused.
+  return samePath(realRel, path.relative(root, file)) || samePath(realRel, path.relative(realRoot, file));
 }
 
 /** A `..` segment, with either separator: refused, never resolved away. */
 const hasParentSegment = (file) => file.split(/[\\/]/).includes('..');
 /** A colon past the drive letter: an NTFS alternate data stream (a.jsonl:x). */
-const hasStreamName = (file) => process.platform === 'win32' && file.indexOf(':', 2) !== -1;
+const hasStreamName = (file, platform = process.platform) => platform === 'win32' && file.indexOf(':', 2) !== -1;
+
+/** Canonical realpath of `root` if it exists on disk, else null (macOS /var -> /private/var). */
+function realRootOf(root) {
+  try {
+    return fs.realpathSync.native(root);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The kind of transcript capture may open at `file`, or null. Separators are
@@ -147,8 +160,14 @@ function transcriptKind(file, roots) {
   if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file)) return null;
   if (hasParentSegment(file) || hasStreamName(file)) return null;
   const normal = path.normalize(file);
-  if (agyTranscriptConversation(normal, roots.agy)) return staysUnder(normal, roots.agy) ? 'agy' : null;
-  if (normal.endsWith('.jsonl') && isUnder(normal, roots.claude)) return staysUnder(normal, roots.claude) ? 'claude' : null;
+  const agyReal = realRootOf(roots.agy);
+  if (agyTranscriptConversation(normal, roots.agy) || (agyReal && agyReal !== roots.agy && agyTranscriptConversation(normal, agyReal))) {
+    return staysUnder(normal, roots.agy) ? 'agy' : null;
+  }
+  const claudeReal = realRootOf(roots.claude);
+  if (normal.endsWith('.jsonl') && (isUnder(normal, roots.claude) || (claudeReal && claudeReal !== roots.claude && isUnder(normal, claudeReal)))) {
+    return staysUnder(normal, roots.claude) ? 'claude' : null;
+  }
   return null;
 }
 
@@ -316,7 +335,11 @@ function createCapture({
     }
   };
   /** The session a transcript belongs to: Claude's file name, agy's conversation folder. */
-  const sessionOf = (file, kind) => (kind === 'agy' ? agyTranscriptConversation(path.normalize(file), roots.agy) : path.basename(file, '.jsonl'));
+  const sessionOf = (file, kind) => {
+    if (kind !== 'agy') return path.basename(file, '.jsonl');
+    const normal = path.normalize(file);
+    return agyTranscriptConversation(normal, roots.agy) || agyTranscriptConversation(normal, realRootOf(roots.agy) || roots.agy);
+  };
 
   function note(ledger, { file, project }) {
     if (!kindOf(file) || !projectFromRepoKey(project)) return false;

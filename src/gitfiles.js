@@ -210,16 +210,21 @@ async function realPathOrAncestor(abs, cwd) {
  * @returns {Promise<boolean>}
  */
 async function realPathInsideCwd(cwd, file) {
-  if (!pathInsideCwd(cwd, file)) return false;
-  const abs = path.resolve(cwd, file);
+  if (typeof cwd !== 'string' || !cwd || typeof file !== 'string' || !file) return false;
+  const lexicalOk = Boolean(pathInsideCwd(cwd, file));
   let realCwd;
   try {
     realCwd = await fs.promises.realpath(cwd);
   } catch (err) {
     // A cwd that is gone: nothing to resolve against, git reports its own reason.
-    return MISSING_PATH_CODES.has(err && err.code);
+    return lexicalOk && MISSING_PATH_CODES.has(err && err.code);
   }
-  const real = await realPathOrAncestor(abs, cwd);
+  // On macOS, /var and /tmp symlink into /private: accept an absolute `file`
+  // already under realCwd (e.g. /private/var/...) when `cwd` uses /var/... .
+  const baseCwd = lexicalOk ? cwd : (path.isAbsolute(file) && pathInsideCwd(realCwd, file) ? realCwd : null);
+  if (!baseCwd) return false;
+  const abs = path.resolve(baseCwd, file);
+  const real = await realPathOrAncestor(abs, baseCwd);
   if (real === null) return false;
   // Nothing on the way exists but cwd itself: only the lexical check applies.
   if (real === LEXICAL_ONLY) return true;

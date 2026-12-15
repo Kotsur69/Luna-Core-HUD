@@ -72,18 +72,16 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { pathKey } = require('./gitattribution');
 const {
+  AGY_APP_DATA_DIR, agyAppDataDir,
   UUID_RE, AgyTranscriptState, agyContextMetrics, workspacesFromRows, workspaceMatch, AGY_TRANSCRIPT_FILES,
 } = require('./agytranscript');
 const { AgyTail } = require('./agytail');
 const { sumAgyByModel, maxAgyByModel } = require('./agytokens');
 const { MAX_EVIDENCE_BYTES, foldText, firstMention, namedBetter, readTranscriptHead } = require('./agyfolderevidence');
 
-/** agy CLI's app data folder (the IDE and Antigravity 2.0 use sibling folders). */
-const AGY_APP_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
 const SUMMARIES_DB = 'conversation_summaries.db';
 /** Full first: transcript.jsonl truncates large fields, which would undercount. */
 const TRANSCRIPT_FILES = AGY_TRANSCRIPT_FILES;
@@ -452,7 +450,45 @@ class AgyTranscriptWatcher {
       this.warnOnce('workspaces-skipped', `${SUMMARIES_DB}: ignored ${ws.skipped} row(s) that did not validate`);
     }
     const own = pool.filter((t) => !ws.parents.has(t.id));
-    const matchOf = (t) => workspaceMatch(ws.byId.get(t.id), this.cwd);
+    // On macOS, /var and /tmp symlink into /private; compare symmetrically
+    // against both raw paths and canonical realpaths when they differ.
+    const realCache = new Map();
+    const realOf = (dir) => {
+      if (realCache.has(dir)) return realCache.get(dir);
+      let real = '';
+      try {
+        real = fs.realpathSync(dir);
+      } catch {
+        real = '';
+      }
+      realCache.set(dir, real);
+      return real;
+    };
+    const cwds = [this.cwd];
+    const realCwd = realOf(this.cwd);
+    if (realCwd && realCwd !== this.cwd) cwds.push(realCwd);
+    const expandedFolders = (folders) => {
+      if (!Array.isArray(folders) || folders.length === 0) return folders;
+      const out = [...folders];
+      for (const f of folders) {
+        const real = realOf(f);
+        if (real) {
+          const key = pathKey(real);
+          if (!out.includes(key)) out.push(key);
+        }
+      }
+      return out;
+    };
+    const matchOf = (t) => {
+      const folders = expandedFolders(ws.byId.get(t.id));
+      let contains = false;
+      for (const candidate of cwds) {
+        const m = workspaceMatch(folders, candidate);
+        if (m === 'exact') return 'exact';
+        if (m === 'contains') contains = true;
+      }
+      return contains ? 'contains' : null;
+    };
     const exact = own.filter((t) => matchOf(t) === 'exact');
     if (exact.length > 0) return exact;
     const containing = own.filter((t) => matchOf(t) === 'contains');
@@ -781,6 +817,7 @@ class AgyTranscriptWatcher {
 
 module.exports = {
   AGY_APP_DATA_DIR,
+  agyAppDataDir,
   TRANSCRIPT_FILES,
   MAX_CHILD_CONVERSATIONS,
   AgyTranscriptWatcher,
