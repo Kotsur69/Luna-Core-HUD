@@ -516,12 +516,28 @@ test('the Pipeline client: 503 busy is retryable', async () => {
 });
 
 test('the Pipeline client: a reply that is not JSON gets its own error', async () => {
-  for (const text of ['<html><body>502 Bad Gateway</body></html>', '', '"just a string"', 'null']) {
+  for (const text of ['<html><body>502 Bad Gateway</body></html>', '"just a string"', 'null']) {
     const { client } = fakePipeline({ reply: () => ({ status: 200, text }) });
     await assert.rejects(client.exec('editor status'), (err) => {
       assert.match(err.message, /^Unity Pipeline answered 'editor status' with HTTP 200 and a reply that is not a JSON object: /, text);
       assert.equal(err.code, P.PIPELINE_ERROR.notJson);
       assert.equal(P.isTransientPipelineError(err), false);
+      return true;
+    });
+  }
+});
+
+// Seen live: 10 s after a domain reload the restarted Pipeline answered
+// `editor status` with HTTP 200 and no body. That is the server still
+// settling, so the reload polls must retry it instead of pausing the run.
+test('the Pipeline client: an empty reply is a transient reload failure', async () => {
+  for (const text of ['', '   \r\n']) {
+    const { client } = fakePipeline({ reply: () => ({ status: 200, text }) });
+    await assert.rejects(client.exec('editor status'), (err) => {
+      assert.match(err.message, /^Unity Pipeline answered 'editor status' with HTTP 200 and an empty reply/);
+      assert.equal(err.code, P.PIPELINE_ERROR.emptyReply);
+      assert.equal(P.isTransientPipelineError(err), true);
+      assert.equal(P.pipelineCommandDidNotRun(err), false);
       return true;
     });
   }

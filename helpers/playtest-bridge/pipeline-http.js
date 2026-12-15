@@ -61,6 +61,7 @@ const PIPELINE_ERROR = Object.freeze({
   timeout: 'UNITY_PIPELINE_TIMEOUT',
   busy: 'UNITY_PIPELINE_BUSY',
   notJson: 'UNITY_PIPELINE_NOT_JSON',
+  emptyReply: 'UNITY_PIPELINE_EMPTY_REPLY',
   failed: 'UNITY_PIPELINE_FAILED',
   notAllowed: 'UNITY_PIPELINE_NOT_ALLOWED',
 });
@@ -98,13 +99,15 @@ function allowedSet(allowed) {
 }
 
 // What a domain reload looks like from outside: the descriptor is missing or
-// half written, the old port refuses or hangs, the editor is settling.
+// half written, the old port refuses or hangs, the editor is settling, or the
+// restarted server answers HTTP 200 with no body before its handlers are up.
 const TRANSIENT_CODES = new Set([
   PIPELINE_ERROR.notOpen,
   PIPELINE_ERROR.badDescriptor,
   PIPELINE_ERROR.stale,
   PIPELINE_ERROR.unreachable,
   PIPELINE_ERROR.timeout,
+  PIPELINE_ERROR.emptyReply,
 ]);
 
 // Failures where the command certainly never reached the editor.
@@ -118,8 +121,9 @@ const descriptorFile = (projectDir) => path.join(projectDir, ...DESCRIPTOR_PARTS
 
 /**
  * True for a failure worth retrying while the editor reloads its domain:
- * busy with retryable:true, or a transport failure (descriptor, port, timeout).
- * A failed command (success:false) or a non-JSON reply is never transient.
+ * busy with retryable:true, a transport failure (descriptor, port, timeout),
+ * or an empty reply. A failed command (success:false) or a non-empty reply
+ * that is not JSON is never transient.
  * @param {unknown} err
  */
 function isTransientPipelineError(err) {
@@ -281,6 +285,10 @@ function createPipelineClient({ projectDir, fetch: fetchFn = globalThis.fetch, r
       text = await res.text();
     } catch (err) {
       throw fail(PIPELINE_ERROR.unreachable, `Unity editor dropped the reply to '${command}' (${causeText(err)})`);
+    }
+    // The command may have reached the editor, so this is not a "did not run".
+    if (text.trim() === '') {
+      throw fail(PIPELINE_ERROR.emptyReply, `Unity Pipeline answered '${command}' with HTTP ${res.status} and an empty reply (the editor is still settling)`, { status: res.status });
     }
     let json;
     try {
