@@ -2,22 +2,27 @@
 // LunaCore - localhost port tracker (Phase 7B / backlog)
 // ----------------------------------------------------------------------------
 // Passive view of listening ports on this machine (dev servers etc.):
-//   * scanPorts()   - one-shot scan -> list of { port, procId, name }.
+//   * scanPorts()   - one-shot scan -> list of { port, procId, name, system }.
+//   * pidOnPort()   - PID listening on a specific TCP port (via platform.js).
 //   * PortWatcher   - periodic scan with a callback (like TranscriptWatcher).
-//   * killProcess() - kills a process by PID (only on an explicit user action).
+//   * killProcess() - kills a process tree by PID (only on an explicit user action).
 //
 // In the spirit of the Passive Observer: this only reads system state
-// (Get-NetTCPConnection / lsof). Zero tokens, nothing reaches the model.
+// (Get-NetTCPConnection on Windows / lsof on macOS & POSIX via src/platform.js).
+// Zero tokens, nothing reaches the model.
 // ============================================================================
 
 'use strict';
 
-const { execFile } = require('child_process');
-
-const IS_WINDOWS = process.platform === 'win32';
-
-// Addresses treated as "localhost / locally reachable".
-const LOCAL_ADDRS = new Set(['127.0.0.1', '::1', '0.0.0.0', '::']);
+const {
+  scanListeningPorts,
+  parseWindowsPorts,
+  parsePosixPorts,
+  dedupeByPort,
+  pidOnPort,
+  killTree,
+  isValidPid,
+} = require('./platform');
 
 // B5: processes that listen on a dev machine but are never the thing you are
 // looking for. The panel answers "where is my app running" - svchost and its
@@ -62,106 +67,33 @@ function isSystemPort(row) {
   return port < 1024 || port >= 49152;
 }
 
-// PowerShell: listening TCP ports plus the owning process name, as JSON.
-const PS_SCRIPT = `
-$ErrorActionPreference='SilentlyContinue'
-$c = Get-NetTCPConnection -State Listen
-$out = foreach ($x in $c) {
-  $p = Get-Process -Id $x.OwningProcess
-  [pscustomobject]@{ port=[int]$x.LocalPort; procId=[int]$x.OwningProcess; name=$p.ProcessName; addr=$x.LocalAddress }
-}
-$out | ConvertTo-Json -Compress
-`;
-
-/** Runs a command and resolves with stdout. Resolves empty on failure. */
-function run(cmd, args) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
-      resolve(err ? '' : stdout);
-    });
-  });
-}
-
-/** Parses PowerShell output (object or array) into a normalized list. */
-function parseWindows(stdout) {
-  if (!stdout.trim()) return [];
-  let data;
-  try {
-    data = JSON.parse(stdout);
-  } catch {
-    return [];
-  }
-  // ConvertTo-Json emits a bare object for a single element - normalize to array.
-  const rows = Array.isArray(data) ? data : [data];
-  return dedupeByPort(
-    rows
-      .filter((r) => r && LOCAL_ADDRS.has(String(r.addr)))
-      .map((r) => ({ port: r.port | 0, procId: r.procId | 0, name: r.name || '?' }))
-  );
-}
-
-/** Parses `lsof` output (macOS/Linux) into a normalized list. */
-function parsePosix(stdout) {
-  const rows = [];
-  for (const line of stdout.split('\n')) {
-    // Format: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 9 || parts[0] === 'COMMAND') continue;
-    const name = parts[0];
-    const procId = parts[1] | 0;
-    const addr = parts[8]; // e.g. 127.0.0.1:3000 or *:8080
-    const m = addr.match(/:(\d+)$/);
-    if (!m) continue;
-    rows.push({ port: m[1] | 0, procId, name });
-  }
-  return dedupeByPort(rows);
-}
-
-/** Drops duplicate ports (same port on several interfaces) and sorts. */
-function dedupeByPort(rows) {
-  const byPort = new Map();
-  for (const r of rows) {
-    if (r.port > 0 && !byPort.has(r.port)) byPort.set(r.port, r);
-  }
-  return [...byPort.values()].sort((a, b) => a.port - b.port);
-}
-
 /**
  * One-shot scan of listening localhost ports.
  * Rows carry the B5 `system` flag; the parsers stay untagged so they remain
  * pure text -> rows, and the classification lives in exactly one place.
+ *
+ * @param {{platform?:string, env?:Record<string, string|undefined>, execFileImpl?:Function, timeoutMs?:number}} [opts]
+ * @returns {Promise<Array<{port:number, procId:number, name:string, system:boolean}>>}
  */
-async function scanPorts() {
-  let rows;
-  if (IS_WINDOWS) {
-    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT]);
-    rows = parseWindows(out);
-  } else {
-    // macOS / Linux: lsof over listening TCP sockets.
-    const out = await run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN']);
-    rows = parsePosix(out);
-  }
+async function scanPorts(opts = {}) {
+  const rows = await scanListeningPorts(opts);
   return rows.map((r) => ({ ...r, system: isSystemPort(r) }));
 }
 
-/** Kills a process by PID. Resolves to whether it worked. */
-function killProcess(pid) {
-  const id = Number(pid);
-  if (!Number.isInteger(id) || id <= 0) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    if (IS_WINDOWS) {
-      execFile('taskkill', ['/PID', String(id), '/F', '/T'], { windowsHide: true }, (err) => {
-        resolve(!err);
-      });
-    } else {
-      try {
-        process.kill(id, 'SIGKILL');
-        resolve(true);
-      } catch {
-        resolve(false);
-      }
-    }
-  });
+/**
+ * Kills a process tree by PID via `src/platform.js`. Resolves to whether it worked.
+ * @param {number} pid
+ * @param {{platform?:string, execFileImpl?:Function, killImpl?:Function, log?:(msg:string) => void}} [opts]
+ * @returns {Promise<boolean>}
+ */
+async function killProcess(pid, opts = {}) {
+  if (!isValidPid(pid)) return false;
+  const res = await killTree(pid, opts);
+  if (!res.ok) {
+    const log = typeof opts.log === 'function' ? opts.log : (msg) => console.warn(`[ports] ${msg}`);
+    log(`killProcess(${pid}) failed: ${res.reason || 'unknown error'}`);
+  }
+  return res.ok;
 }
 
 /**
@@ -169,13 +101,20 @@ function killProcess(pid) {
  * Emitting only on a real change keeps IPC and DOM churn down.
  */
 class PortWatcher {
-  /** @param {(ports: Array<{port:number,procId:number,name:string}>) => void} onUpdate */
-  constructor(onUpdate, intervalMs = 4000) {
+  /**
+   * @param {(ports: Array<{port:number,procId:number,name:string,system:boolean}>) => void} onUpdate
+   * @param {number} [intervalMs]
+   * @param {{scan?:Function, log?:(msg:string) => void, platform?:string}} [opts]
+   */
+  constructor(onUpdate, intervalMs = 4000, opts = {}) {
     this.onUpdate = onUpdate;
     this.intervalMs = intervalMs;
+    this.scan = typeof opts.scan === 'function' ? opts.scan : () => scanPorts(opts.platform ? { platform: opts.platform } : {});
+    this.log = typeof opts.log === 'function' ? opts.log : (msg) => console.warn(`[ports] ${msg}`);
     this.timer = null;
     this.lastJson = '';
     this.busy = false;
+    this.loggedErrors = new Set();
   }
 
   start() {
@@ -193,11 +132,17 @@ class PortWatcher {
     if (this.busy) return; // do not overlap scans if the previous one is running
     this.busy = true;
     try {
-      const ports = await scanPorts();
+      const ports = await this.scan();
       const json = JSON.stringify(ports);
       if (json !== this.lastJson) {
         this.lastJson = json;
         this.onUpdate(ports);
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (!this.loggedErrors.has(reason) && this.loggedErrors.size < 32) {
+        this.loggedErrors.add(reason);
+        this.log(`port scan failed: ${reason}`);
       }
     } finally {
       this.busy = false;
@@ -211,14 +156,13 @@ class PortWatcher {
   }
 }
 
-// The parsers are pure (string -> list) - exported for the tests. The scan
-// itself spawns system processes, so only the parsing is unit-tested.
 module.exports = {
   scanPorts,
+  pidOnPort,
   killProcess,
   PortWatcher,
-  parseWindows,
-  parsePosix,
+  parseWindows: parseWindowsPorts,
+  parsePosix: parsePosixPorts,
   dedupeByPort,
   isSystemPort,
 };

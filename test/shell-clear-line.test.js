@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { clearLineSequence } = require('../src/shellClearLine');
+const { clearLineSequence, clearLineForPlatform, shellName } = require('../src/shellClearLine');
 
 test('powershell clears with Esc', () => {
   assert.equal(clearLineSequence('powershell.exe'), '\x1b');
@@ -30,4 +30,24 @@ test('unknown or missing shell falls back to Ctrl+U', () => {
   assert.equal(clearLineSequence('fish'), '\x15');
   assert.equal(clearLineSequence(''), '\x15');
   assert.equal(clearLineSequence(undefined), '\x15');
+});
+
+test('macOS / POSIX zsh, bash, and login-shell names clear with Ctrl+U', () => {
+  assert.equal(shellName('-zsh'), 'zsh');
+  assert.equal(shellName('/bin/zsh'), 'zsh');
+  assert.equal(shellName('/opt/homebrew/bin/bash'), 'bash');
+  assert.equal(clearLineSequence('/bin/zsh'), '\x15');
+  assert.equal(clearLineSequence('-zsh'), '\x15');
+  assert.equal(clearLineSequence('-bash'), '\x15');
+  assert.equal(clearLineSequence('/opt/homebrew/bin/bash'), '\x15');
+  assert.equal(clearLineSequence('dash'), '\x15');
+});
+
+test('clearLineSequence and clearLineForPlatform resolve default shell via platform.js', () => {
+  assert.equal(clearLineSequence(undefined, { platform: 'win32' }), '\x1b');
+  assert.equal(clearLineSequence(undefined, { platform: 'darwin', env: {} }), '\x15');
+  assert.equal(clearLineSequence(undefined, { platform: 'darwin', env: { SHELL: '/usr/local/bin/pwsh' } }), '\x1b');
+  assert.equal(clearLineForPlatform({ platform: 'win32' }), '\x1b');
+  assert.equal(clearLineForPlatform({ platform: 'darwin', env: {} }), '\x15');
+  assert.equal(clearLineForPlatform({ platform: 'darwin', env: { SHELL: '/bin/bash' } }), '\x15');
 });

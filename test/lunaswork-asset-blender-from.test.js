@@ -44,7 +44,7 @@ const GLB = glbOf({ asset: { version: '2.0' }, buffers: [{ byteLength: 0 }], ima
 
 const temps = [];
 function tempDir(prefix) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   temps.push(dir);
   return dir;
 }

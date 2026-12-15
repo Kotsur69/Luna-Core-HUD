@@ -48,7 +48,8 @@ function readJson(file) {
 function expandHome(p, home = os.homedir()) {
   if (p === '~') return home;
   if (p.startsWith('~/') || p.startsWith('~\\')) {
-    return path.join(home, p.slice(2));
+    const rest = p.slice(2).split(/[\\/]+/).filter(Boolean);
+    return path.join(home, ...rest);
   }
   return p;
 }
@@ -70,7 +71,8 @@ function rehomePath(p, home = os.homedir()) {
   if (typeof p !== 'string') return null;
   const m = USER_HOME_RE.exec(p);
   if (!m) return null;
-  const rehomed = path.normalize(path.join(home, m[1] || ''));
+  const rest = (m[1] || '').split(/[\\/]+/).filter(Boolean);
+  const rehomed = path.normalize(path.join(home, ...rest));
   return rehomed.toLowerCase() === path.normalize(p).toLowerCase() ? null : rehomed;
 }
 

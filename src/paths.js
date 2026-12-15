@@ -29,6 +29,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { appDataDir, isWinPlatform } = require('./platform');
 
 /** Shipped defaults. Read-only once packed into app.asar. */
 const BUNDLED_DIR = path.join(__dirname, '..', 'config');
@@ -39,6 +40,31 @@ const BUNDLED_DIR = path.join(__dirname, '..', 'config');
  */
 const PORTABLE_DIRNAME = 'LunaCore-config';
 
+/** Default Electron productName folder inside OS appDataDir. */
+const APP_NAME = 'LunaCore';
+
+/**
+ * Default per-app userData directory for a platform via `src/platform.js`:
+ * `%APPDATA%\LunaCore` on Windows, `~/Library/Application Support/LunaCore`
+ * on macOS, `~/.config/LunaCore` on Linux.
+ *
+ * @param {{platform?:string, env?:Record<string, string|undefined>, homeDir?:string, local?:boolean}} [opts]
+ * @returns {string}
+ */
+function defaultUserDataDir(opts = {}) {
+  return appDataDir({ ...opts, appName: APP_NAME });
+}
+
+/**
+ * Default writable config directory under the platform's app-data root.
+ * @param {{platform?:string, env?:Record<string, string|undefined>, homeDir?:string, local?:boolean}} [opts]
+ * @returns {string}
+ */
+function appDataConfigDir(opts = {}) {
+  const base = defaultUserDataDir(opts);
+  return isWinPlatform(opts) ? path.win32.join(base, 'config') : path.posix.join(base, 'config');
+}
+
 /**
  * Decides the writable config root from plain values - no fs, no electron, no
  * process globals. Exported so `node --test` can cover every branch without
@@ -46,11 +72,12 @@ const PORTABLE_DIRNAME = 'LunaCore-config';
  * environment-gathering trivial).
  *
  * @param {{isPackaged:boolean, userData:string|null, portableDir:string|null,
- *   bundledDir:string}} env
+ *   bundledDir:string, platform?:string, processEnv?:Record<string, string|undefined>,
+ *   homeDir?:string}} env
  * @returns {string}
  */
 function resolveUserDir(env) {
-  const { isPackaged, userData, portableDir, bundledDir } = env;
+  const { isPackaged, userData, portableDir, bundledDir, platform, processEnv, homeDir } = env;
 
   // Dev clone (npm start from source) and every test run: unchanged behaviour.
   if (!isPackaged) return bundledDir;
@@ -59,9 +86,16 @@ function resolveUserDir(env) {
   // holding the .exe, so config travels with the app (USB stick, synced folder).
   if (portableDir) return path.join(portableDir, PORTABLE_DIRNAME);
 
-  // Installed build: %APPDATA%/LunaCore/config on Windows, the platform
-  // equivalent elsewhere - app.getPath('userData') is already per-app.
+  // Installed build: %APPDATA%/LunaCore/config on Windows,
+  // ~/Library/Application Support/LunaCore/config on macOS - app.getPath('userData')
+  // is already per-app.
   if (userData) return path.join(userData, 'config');
+
+  // When a caller provides explicit platform/env/home context without Electron's
+  // userData, fall back to the OS app-data convention via src/platform.js.
+  if (platform || processEnv || homeDir) {
+    return appDataConfigDir({ platform, env: processEnv, homeDir });
+  }
 
   // Packaged but Electron told us nothing. Falling back to the bundled dir would
   // mean silently dropping every write, so prefer a path that at least exists.
@@ -70,6 +104,9 @@ function resolveUserDir(env) {
 
 /** Electron's `app`, or null when running under plain node (tests, --check). */
 function tryElectronApp() {
+  // Guard against plain Node: requiring the `electron` npm package outside
+  // Electron resolves to a path string (and can trigger a binary download).
+  if (!process.versions || !process.versions.electron) return null;
   try {
     const { app } = require('electron');
     return app && typeof app.getPath === 'function' ? app : null;
@@ -137,16 +174,20 @@ function local(name) {
  * @returns {boolean} true if the directory exists afterwards
  */
 function ensureUserDir() {
+  const dir = userDir();
   try {
-    fs.mkdirSync(userDir(), { recursive: true });
+    fs.mkdirSync(dir, { recursive: true });
     return true;
-  } catch {
+  } catch (err) {
+    console.warn(`[paths] failed to create user config dir ${dir}: ${err instanceof Error ? err.message : String(err)}`);
     return false;
   }
 }
 
 module.exports = {
   resolveUserDir,
+  defaultUserDataDir,
+  appDataConfigDir,
   userDir,
   bundledDir,
   bundled,

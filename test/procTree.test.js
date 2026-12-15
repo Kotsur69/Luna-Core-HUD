@@ -103,3 +103,36 @@ test('a scope-wrapped real execFile kills a hanging child', { timeout: 20_000 },
   for (let i = 0; i < 100 && result === null; i += 1) await new Promise((r) => setTimeout(r, 50));
   assert.equal(result, 'ended');
 });
+
+test('killTree on darwin kills process group / descendants via pgrep and supports SIGTERM -> SIGKILL', async () => {
+  const tree = { 200: '201\n', 201: '202\n', 202: '' };
+  const calls = [];
+  const execFileImpl = (bin, args, opts, cb) => {
+    assert.equal(opts.shell, false);
+    calls.push([bin, ...args]);
+    const out = tree[args[1]];
+    setImmediate(() => (out ? cb(null, out, '') : cb(Object.assign(new Error('none'), { code: 1 }), '', '')));
+  };
+  const signals = [];
+  const notLeader = (target, sig) => {
+    if (target < 0) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    signals.push([target, sig]);
+  };
+
+  assert.deepEqual(await killTree(200, { platform: 'darwin', execFileImpl, killImpl: notLeader }), { ok: true });
+  assert.deepEqual(calls, [['pgrep', '-P', '200'], ['pgrep', '-P', '201'], ['pgrep', '-P', '202']]);
+  assert.deepEqual(signals, [[200, 'SIGKILL'], [201, 'SIGKILL'], [202, 'SIGKILL']]);
+
+  const graceful = [];
+  assert.deepEqual(
+    await killTree(200, {
+      platform: 'darwin',
+      execFileImpl: (_b, _a, _o, cb) => setImmediate(() => cb(null, '', '')),
+      killImpl: (target, sig) => graceful.push([target, sig]),
+      gracePeriodMs: 10,
+      sleepImpl: async () => {},
+    }),
+    { ok: true },
+  );
+  assert.deepEqual(graceful, [[-200, 'SIGTERM'], [-200, 'SIGKILL']]);
+});

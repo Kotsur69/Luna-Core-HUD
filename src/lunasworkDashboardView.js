@@ -173,7 +173,8 @@ function screenshotFile(req, runsRoot, fsImpl = fs) {
   if (!mime) return null;
   try {
     const runDir = fsImpl.realpathSync(path.resolve(runsRoot, `lunaswork-${runId}`));
-    const target = path.resolve(runDir, file);
+    const parts = file.split(/[\\/]+/).filter(Boolean);
+    const target = path.resolve(runDir, ...parts);
     if (!target.startsWith(runDir + path.sep)) return null;
     const stat = fsImpl.lstatSync(target);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1 || stat.size > MAX_SCREENSHOT_BYTES) return null;

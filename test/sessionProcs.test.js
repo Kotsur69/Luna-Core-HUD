@@ -109,6 +109,39 @@ test('snapshotSessionProcs on POSIX runs ps', async () => {
   assert.deepEqual(snap.s1.map((p) => p.label), ['npm run dev']);
 });
 
+test('snapshotSessionProcs on darwin runs /bin/ps, correlates ports, and forwards platform to scanPorts', async () => {
+  const { runner, calls } = fakeRunner('  10     1 /bin/zsh -l\n  20    10 node /Users/mati/app/server.js\n');
+  const seenScanOpts = [];
+  const scanPorts = async (opts) => {
+    seenScanOpts.push(opts);
+    return [{ port: 3000, procId: 20, name: 'node' }];
+  };
+  const snap = await snapshotSessionProcs([{ sessionId: 'mac1', pid: 10 }], { runner, platform: 'darwin', scanPorts });
+  assert.deepEqual(calls, [{ cmd: '/bin/ps', args: ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'args='] }]);
+  assert.deepEqual(seenScanOpts, [{ platform: 'darwin' }]);
+  assert.deepEqual(snap.mac1.map((p) => [p.pid, p.ppid, p.name, p.ports]), [[20, 10, 'node', [3000]]]);
+});
+
+test('SessionProcsHub forwards injected platform to snapshot()', async () => {
+  const clock = fakeTimers();
+  const seen = [];
+  const hub = new SessionProcsHub({
+    platform: 'darwin',
+    snapshot: async (roots, opts) => {
+      seen.push({ roots, opts });
+      return { s1: [] };
+    },
+    listRoots: () => [{ sessionId: 's1', pid: 10 }],
+    now: () => 100,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+  });
+  hub.subscribe(1, () => {});
+  await flush();
+  assert.deepEqual(seen, [{ roots: [{ sessionId: 's1', pid: 10 }], opts: { platform: 'darwin' } }]);
+  hub.drop(1);
+});
+
 test('snapshotSessionProcs spawns nothing without a valid live session', async () => {
   const { runner, calls } = fakeRunner('[]');
   const bad = [null, { sessionId: 's1', pid: 0 }, { sessionId: 's1', pid: '12' }, { sessionId: 'a b', pid: 5 }, { sessionId: 7, pid: 5 }];
