@@ -219,6 +219,17 @@ export function optionLabel(option) {
 
 // Waits that end with Mati's answer or the decision's default (src/lunasworkDecisionGates.js).
 const DECISION_WAITS = new Set(['rollbackFailed', 'harnessLoop']);
+// Timed retry waits "Resume now" may end early. Mirrors SKIPPABLE_WAITS in
+// src/lunaswork.js; main checks again and refuses any other wait.
+const SKIPPABLE_WAITS = new Set(['toolDown', 'error', 'godModeBusy']);
+
+/**
+ * Whether "Resume now" shows: a live run, not stopping, in a skippable wait.
+ * @param {{active?:boolean, waitUntil?:number|null, waitReason?:string|null, stopRequested?:boolean}|null} s
+ */
+export function canResumeNow(s) {
+  return !!s && !!s.active && !!s.waitUntil && !s.stopRequested && SKIPPABLE_WAITS.has(s.waitReason);
+}
 
 /**
  * The i18n key + values of the phase line while the run waits, or null when it
@@ -298,6 +309,7 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
     error: el$('lw-run-error'),
     start: el$('lw-run-start'),
     stop: el$('lw-run-stop'),
+    resume: el$('lw-run-resume'),
     evidence: el$('lw-run-evidence'),
     hand: el$('lw-run-hand'),
     back: el$('lw-run-back'),
@@ -340,6 +352,7 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
     const has = !!s.runId;
     ui.start.disabled = s.active;
     ui.stop.disabled = !s.active || s.stopRequested;
+    ui.resume.hidden = !canResumeNow(s);
     ui.evidence.hidden = !(has && s.hasEvidence);
     const wheel = wheelControls(s);
     ui.hand.hidden = wheel.hand.hidden;
@@ -525,7 +538,7 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
     steerTimer = setTimeout(() => setMsg(ui.steerMsg, ''), FLASH_MS);
   }
 
-  /** Hand me the wheel / hand back; main checks the run id against the current run. */
+  /** Hand me the wheel / hand back / resume now; main checks the run id against the current run. */
   async function wheelCall(call, button) {
     sfx.modeToggle();
     button.disabled = true;
@@ -554,6 +567,7 @@ export function mountLunasWorkPanel(root, { projectId, projectLabel }) {
   ui.stop.addEventListener('click', stopRun);
   ui.evidence.addEventListener('click', openEvidence);
   ui.hand.addEventListener('click', () => wheelCall(window.lunacore.lunasworkHandOver, ui.hand));
+  ui.resume.addEventListener('click', () => wheelCall(window.lunacore.lunasworkResumeNow, ui.resume));
   ui.back.addEventListener('click', () => wheelCall(window.lunacore.lunasworkHandBack, ui.back));
   ui.steerForm.addEventListener('submit', steer);
 

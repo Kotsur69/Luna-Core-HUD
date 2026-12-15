@@ -2,7 +2,8 @@
 // wheel button shows for a run status, and the summary line it reads as.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wheelControls, summaryKey } from '../src/renderer/modules/lunasworkPanel.js';
+import { createRequire } from 'node:module';
+import { wheelControls, summaryKey, canResumeNow } from '../src/renderer/modules/lunasworkPanel.js';
 
 const run = (extra) => ({ runId: 'lwabc1', active: true, ...extra });
 
@@ -67,4 +68,28 @@ test('roleModelChoices and roleModelLabel: live agy variants follow plain agy, s
   assert.equal(roleModelLabel('opus'), 'Opus');
   assert.equal(roleModelLabel('agy'), 'Antigravity (agy)');
   assert.equal(roleModelLabel(argon), 'Antigravity - gemini-4-argon-medium');
+});
+
+test('canResumeNow: only a timed retry wait of a live run that is not stopping', () => {
+  const at = Date.now() + 60000;
+  for (const reason of ['toolDown', 'error', 'godModeBusy']) {
+    assert.equal(canResumeNow(run({ waitUntil: at, waitReason: reason })), true, reason);
+  }
+  // Decision and usage-limit waits are not skipped, nor an unknown reason.
+  for (const reason of ['limit', 'prototype', 'rollbackFailed', 'harnessLoop', null, '<img>']) {
+    assert.equal(canResumeNow(run({ waitUntil: at, waitReason: reason })), false, String(reason));
+  }
+  assert.equal(canResumeNow(run({ waitUntil: null, waitReason: null })), false);
+  assert.equal(canResumeNow(run({ waitUntil: at, waitReason: 'toolDown', stopRequested: true })), false);
+  assert.equal(canResumeNow(run({ active: false, waitUntil: at, waitReason: 'toolDown' })), false);
+  assert.equal(canResumeNow(null), false);
+});
+
+test("canResumeNow: the panel's skippable waits are exactly main's", () => {
+  const { SKIPPABLE_WAITS } = createRequire(import.meta.url)('../src/lunaswork.js');
+  const at = Date.now() + 60000;
+  for (const reason of SKIPPABLE_WAITS) assert.equal(canResumeNow(run({ waitUntil: at, waitReason: reason })), true, reason);
+  for (const reason of ['limit', 'prototype', 'rollbackFailed', 'harnessLoop']) {
+    assert.equal(SKIPPABLE_WAITS.has(reason), false, `main never skips ${reason}`);
+  }
 });

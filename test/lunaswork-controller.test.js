@@ -35,7 +35,8 @@ const { createFinalizer } = require('../src/orchestraFinalize');
 const { selfCheckGate, fixupBrief } = require('../src/orchestraSelfCheck');
 const { DEFAULT_MODELS } = require('../src/lunasworkRules');
 const { docsCards, createReleaser } = require('../src/lunasworkShipDocs');
-const { MAX_TOOL_DOWN_PAUSES, TOOL_DOWN_REASON } = require('../src/lunasworkToolGuard');
+const { MAX_TOOL_DOWN_PAUSES, TOOL_DOWN_REASON, TOOL_DOWN_WAIT_MS } = require('../src/lunasworkToolGuard');
+const { RESUME_NOW_MIN_WAIT_MS } = require('../src/lunaswork');
 const { UNITY_ENVIRONMENT_FAILURE } = require('../src/lunasworkUnity');
 
 // Never touched on disk: every dep that would use it is a fake.
@@ -1009,6 +1010,70 @@ test('God Mode busy with another run: the build is tried again later', async () 
   await h.fire();
   assert.equal(h.calls.build.length, 2);
   assert.equal(h.ctl.status().verdict, 'ship');
+});
+
+// ---- resumeNow(): Mati skips a timed retry wait from the HUD ---------------------------
+
+test('resumeNow: a tool-down pause ends at once and the playtest is tried again', async () => {
+  const h = harness();
+  h.launchFails = compileFailure();
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, TOOL_DOWN_REASON);
+  h.launchFails = false;
+  assert.equal(h.ctl.resumeNow().reason, 'tooSoon', 'a wait that just started is not skipped');
+  h.clock += RESUME_NOW_MIN_WAIT_MS;
+  const res = h.ctl.resumeNow({ runId: h.ctl.status().runId });
+  assert.equal(res.ok, true);
+  assert.equal(res.status.waitUntil, null);
+  await h.settle();
+  assert.ok(h.clock < START_CLOCK + TOOL_DOWN_WAIT_MS, 'the 30 minutes were not waited out');
+  assert.equal(h.calls.playtest.length, 1, 'played without waiting the 30 minutes');
+  assert.match(logText(h), /Mati skipped the toolDown wait/);
+  assert.equal(h.ended[0].toolDownPauses, 1, 'the pause still counts');
+});
+
+test('resumeNow: a God Mode busy wait ends at once', async () => {
+  const h = harness();
+  h.next.build.push({ ok: false, error: 'godModeBusy' });
+  h.next.critic.push(shipCritic());
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, 'godModeBusy');
+  h.clock += RESUME_NOW_MIN_WAIT_MS;
+  assert.equal(h.ctl.resumeNow().ok, true);
+  await h.settle();
+  assert.equal(h.calls.build.length, 2);
+  assert.equal(h.ctl.status().verdict, 'ship');
+});
+
+test('resumeNow: a usage-limit wait is left alone', async () => {
+  const h = failoverHarness(false);
+  h.next.critic.push({ ok: false, error: 'limit', detail: 'Claude AI usage limit reached' }, shipCritic());
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, 'limit');
+  h.clock += RESUME_NOW_MIN_WAIT_MS;
+  const res = h.ctl.resumeNow();
+  assert.deepEqual([res.ok, res.reason], [false, 'waitNotSkippable']);
+  assert.equal(h.ctl.status().waitReason, 'limit');
+  assert.equal(h.calls.critic.length, 1);
+});
+
+test('resumeNow: refused without a run, for another run, and while not waiting', async () => {
+  const idle = harness();
+  assert.equal(idle.ctl.resumeNow().reason, 'no-run');
+
+  const h = harness();
+  h.launchFails = compileFailure();
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  assert.equal(h.ctl.resumeNow({ runId: 'someoneelse' }).reason, 'otherRun');
+  assert.equal(h.ctl.status().waitReason, TOOL_DOWN_REASON, 'a stale panel changes nothing');
+  h.launchFails = false;
+  h.clock += RESUME_NOW_MIN_WAIT_MS;
+  assert.equal(h.ctl.resumeNow().ok, true);
+  assert.equal(h.ctl.resumeNow().reason, 'notWaiting', 'a second click finds the wait already ended');
+  await h.settle();
+  assert.equal(h.calls.playtest.length, 1, 'the skip ran the playtest exactly once');
 });
 
 // ---- accountFree(): a Claude limit wait ends once an account has room again ----------

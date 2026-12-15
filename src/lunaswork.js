@@ -234,7 +234,17 @@ const { handbackDecisionLine, architectureBlock } = require('./lunasworkHandback
 const { createLoopHooks } = require('./lunasworkLoopHooks');
 const { closePhase } = require('./lunasworkUsage');
 const { togglesFor, spendCapsFor } = require('./lunasworkSettings');
-const { createToolGuard } = require('./lunasworkToolGuard');
+const { createToolGuard, TOOL_DOWN_REASON } = require('./lunasworkToolGuard');
+
+// Timed retry waits Mati may cut short from the HUD ("Resume now"): the run
+// only tries again sooner. Never a decision wait (prototype, rollbackFailed,
+// harnessLoop: an answer ends those) and never a usage limit (accountFree
+// ends a Claude one; trying earlier would only hit the limit again).
+const SKIPPABLE_WAITS = new Set([TOOL_DOWN_REASON, 'error', 'godModeBusy']);
+// A wait must have run this long before "Resume now" ends it: each skip spends
+// a retry (a tool-down pause, a step failure), so a burst of clicks must not
+// burn the whole budget in seconds and end the run.
+const RESUME_NOW_MIN_WAIT_MS = 10 * 1000;
 const { createVariantFlow } = require('./lunasworkVariantFlow');
 const { createPrototype } = require('./lunasworkPrototype');
 // A failed rollback or a harness loop asks Mati before the next iteration (src/lunasworkDecisionGates.js).
@@ -463,6 +473,8 @@ function createLunasWork(deps) {
   let run = null;
   let looping = false;
   let waitTimer = null;
+  // When the current wait was armed (armWait): RESUME_NOW_MIN_WAIT_MS counts from here.
+  let waitArmedAt = -Infinity;
   // The next decision deadline (takes the default answer).
   let decisionTimer = null;
   let awakeHeld = false;
@@ -623,6 +635,7 @@ function createLunasWork(deps) {
       return;
     }
     update({ waitUntil: until, waitReason: reason, claudeLimitWait: reason === 'limit' && claude === true });
+    waitArmedAt = now();
     emit('wait');
     waitTimer = setTimer(() => {
       waitTimer = null;
@@ -747,6 +760,28 @@ function createLunasWork(deps) {
     logEvent('a Claude account is free again: resuming');
     wake('limit');
     return true;
+  }
+
+  /**
+   * "Resume now" from the HUD: a skippable timed wait (SKIPPABLE_WAITS) ends
+   * at once and the phase is tried again. The tool-down pause or step failure
+   * that armed the wait still counts, so each skip spends one try sooner;
+   * RESUME_NOW_MIN_WAIT_MS keeps a burst of clicks from spending them all.
+   * @param {{runId?:string}} [payload] the run the panel shows
+   */
+  function resumeNow(payload) {
+    if (!active()) return NO_RUN();
+    const p = isObj(payload) ? payload : {};
+    if (otherRun(p)) return refuse('otherRun', 'That is not the current run.');
+    if (run.stopRequested) return refuse('stopping', 'The run is stopping.');
+    if (!waitTimer || !Number.isFinite(run.waitUntil)) return refuse('notWaiting', 'The run is not waiting.');
+    if (!SKIPPABLE_WAITS.has(run.waitReason)) {
+      return refuse('waitNotSkippable', 'This wait ends with a decision or a usage reset, not a skip.');
+    }
+    if (now() - waitArmedAt < RESUME_NOW_MIN_WAIT_MS) return refuse('tooSoon', 'The wait just started - give it a few seconds.');
+    logEvent(`Mati skipped the ${run.waitReason} wait: resuming now`);
+    wake(run.waitReason);
+    return { ok: true, status: status() };
   }
 
   /**
@@ -2200,6 +2235,7 @@ function createLunasWork(deps) {
     start: (payload) => start(payload),
     stop,
     resume,
+    resumeNow,
     accountFree,
     ask,
     answer,
@@ -2239,6 +2275,8 @@ module.exports = {
   DONE,
   ALL_PHASES,
   FALLBACK_WAIT_MS,
+  SKIPPABLE_WAITS,
+  RESUME_NOW_MIN_WAIT_MS,
   GODMODE_RETRY_MS,
   isRiskyCard,
   riskReason,
