@@ -1,9 +1,9 @@
 // ============================================================================
 // LunaCore - Claude setup switcher IPC (the `setup` widget)
 // ----------------------------------------------------------------------------
-// Seven channels. list and status take nothing; preview and apply take one
-// profile name; the Antigravity mirror adds agyStatus and agySync (no
-// payload) and agySetEnabled (a boolean). The renderer is not trusted: a name that is not a string
+// Ten channels. list and status take nothing; preview and apply take one
+// profile name; each mirror (Antigravity `agy*`, Codex CLI `codex*`) adds a
+// status and a sync call (no payload) and a SetEnabled call (a boolean). The renderer is not trusted: a name that is not a string
 // matching NAME_RE is refused here, before src/claudesetup.js is touched, and
 // claudesetup.js then checks it against the CLI's own list. Answers are the
 // whitelisted shapes claudesetup.js builds; the only free CLI text that
@@ -14,6 +14,7 @@
 
 const { createClaudeSetup, validName } = require('./claudesetup');
 const { createAgyMirror } = require('./agysetupmirror');
+const { createCodexMirror } = require('./codexsetupmirror');
 
 const bad = (error) => ({ ok: false, error });
 
@@ -35,7 +36,7 @@ async function safely(label, fn) {
  *   session gets (so `claude plugin install` finds claude).
  */
 function registerClaudeSetupIpc({ ipcMain, setup = null, getEnv } = {}) {
-  const switcher = setup || createClaudeSetup({ getEnv, agyMirror: createAgyMirror() });
+  const switcher = setup || createClaudeSetup({ getEnv, agyMirror: createAgyMirror(), codexMirror: createCodexMirror() });
 
   ipcMain.handle('claudeSetup:list', () => safely('list', () => switcher.list()));
   ipcMain.handle('claudeSetup:status', () => safely('status', () => switcher.status()));
@@ -57,6 +58,17 @@ function registerClaudeSetupIpc({ ipcMain, setup = null, getEnv } = {}) {
   );
   ipcMain.handle('claudeSetup:agySync', (_event, payload) =>
     noPayload(payload) ? safely('agySync', () => switcher.syncAgy()) : bad('bad-payload'),
+  );
+
+  // Codex CLI mirror: the same three shapes.
+  ipcMain.handle('claudeSetup:codexStatus', (_event, payload) =>
+    noPayload(payload) ? safely('codexStatus', () => switcher.codexStatus()) : bad('bad-payload'),
+  );
+  ipcMain.handle('claudeSetup:codexSetEnabled', (_event, on) =>
+    typeof on === 'boolean' ? safely('codexSetEnabled', () => switcher.setCodexEnabled(on)) : bad('bad-payload'),
+  );
+  ipcMain.handle('claudeSetup:codexSync', (_event, payload) =>
+    noPayload(payload) ? safely('codexSync', () => switcher.syncCodex()) : bad('bad-payload'),
   );
 }
 

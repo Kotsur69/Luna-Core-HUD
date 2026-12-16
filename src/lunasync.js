@@ -38,7 +38,7 @@ const MD_END_RE = /^<!-- lunacore:end -->[ \t]*$/m;
  *  file and re-attaches comments (verified live, plan S2 review), so TOML
  *  ownership is tracked by server NAME, never by a start/end comment pair. */
 const TOML_HEADER = '# lunacore: the lines below up to the first [table] are managed by LunaCore Luna sync';
-const TOML_OWNED_COMMENT_RE = /^# lunacore[:\s]/;
+const TOML_OWNED_COMMENT_RE = /^# lunacore:/;
 const TOML_FALLBACK_KEY_RE = /^project_doc_fallback_filenames\s*=/;
 
 const INSTRUCTIONS_HEADER = [
@@ -324,6 +324,30 @@ function ownedServerLineRe(name) {
   return new RegExp(`^mcp_servers\\.(?:${reEscape(name)}|"${reEscape(name)}")\\s*=`);
 }
 
+/**
+ * Any line that defines something under `mcp_servers.<name>` - a table header
+ * (`[mcp_servers.x]`, `[ mcp_servers."x".tools ] # note`) or a dotted key
+ * (`mcp_servers.x = ...`, `mcp_servers.x.command = ...`), at any indent.
+ * Writing our own `mcp_servers.<name> = {...}` next to any of them would
+ * define the name twice, and Codex refuses the whole file.
+ */
+function userServerRefRe(name) {
+  const key = `(?:${reEscape(name)}|"${reEscape(name)}")`;
+  return new RegExp(`^\\s*(?:\\[\\s*mcp_servers\\s*\\.\\s*${key}\\s*[\\].]|mcp_servers\\s*\\.\\s*${key}\\s*[.=])`);
+}
+
+/** Index of the first `[table]` / `[[array]]` header line, or lines.length: the root section ends there. */
+function rootEnd(lines) {
+  const at = lines.findIndex((line) => /^\s*\[/.test(line));
+  return at === -1 ? lines.length : at;
+}
+
+/** True when the root section (above the first table) sets project_doc_fallback_filenames. */
+function hasRootDocFallback(text) {
+  const lines = stripBom(text).split(/\r?\n/);
+  return lines.slice(0, rootEnd(lines)).some((line) => TOML_FALLBACK_KEY_RE.test(line));
+}
+
 /** Names of `[mcp_servers.<name>]` tables Codex (or the user) wrote into the file. */
 function codexTableServers(lines) {
   const names = new Set();
@@ -343,23 +367,44 @@ function codexTableServers(lines) {
  * re-emitted; every other line - Codex's own `[mcp_servers.x]` tables, project
  * trust - is kept as-is. A server whose name Codex already has as a table
  * yields to it.
+ *
+ * Options for a home the user owns (src/codexsetupmirror.js writes the real
+ * ~/.codex/config.toml): `replaceUnowned: false` removes only owned lines, so
+ * a user's own `mcp_servers.<name> = ...` line counts as taken; `docFallback:
+ * false` leaves `project_doc_fallback_filenames` alone (the user's own line).
  * @param {string|undefined} existing current config.toml
  * @param {Object<string,Object>} servers normalizeMcpServers() output
  * @param {string[]} ownedNames server names the previous sync wrote
+ * @param {{docFallback?:boolean, replaceUnowned?:boolean}} [opts]
  * @returns {{text:string, written:string[], skipped:Array<{name:string, reason:string}>}}
  */
-function codexConfigMerge(existing, servers, ownedNames) {
-  const lines = stripBom(existing).split(/\r?\n/);
-  const removable = [...new Set([...(ownedNames || []), ...Object.keys(servers)])].map(ownedServerLineRe);
+function codexConfigMerge(existing, servers, ownedNames, { docFallback = true, replaceUnowned = true } = {}) {
+  const source = stripBom(existing);
+  // A user-owned file keeps its line endings.
+  const eol = /\r\n/.test(source) ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
+  const rootLines = rootEnd(lines);
+  const removableNames = replaceUnowned ? [...(ownedNames || []), ...Object.keys(servers)] : [...(ownedNames || [])];
+  const removable = [...new Set(removableNames)].map(ownedServerLineRe);
+  // The fallback line is ours only in the root section; the same key inside a table is the user's.
   const kept = lines.filter(
-    (line) => !TOML_OWNED_COMMENT_RE.test(line) && !TOML_FALLBACK_KEY_RE.test(line) && !removable.some((re) => re.test(line)),
+    (line, i) => !TOML_OWNED_COMMENT_RE.test(line)
+      && !(docFallback && i < rootLines && TOML_FALLBACK_KEY_RE.test(line))
+      && !removable.some((re) => re.test(line)),
   );
   const taken = codexTableServers(kept);
+  if (!replaceUnowned) {
+    for (const name of Object.keys(servers)) {
+      const ref = userServerRefRe(name);
+      if (kept.some((line) => ref.test(line))) taken.add(name);
+    }
+  }
 
   const { lines: serverLines, written, skipped } = codexServerLines(servers, taken);
-  const ours = [TOML_HEADER, 'project_doc_fallback_filenames = ["CLAUDE.md"]', ...serverLines];
-  const rest = kept.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '');
-  return { text: `${ours.join('\n')}\n${rest ? `\n${rest}\n` : ''}`, written, skipped };
+  const fallback = docFallback ? ['project_doc_fallback_filenames = ["CLAUDE.md"]'] : [];
+  const ours = [TOML_HEADER, ...fallback, ...serverLines];
+  const rest = kept.join(eol).replace(/^\s*\r?\n/, '').replace(/\s+$/, '');
+  return { text: `${ours.join(eol)}${eol}${rest ? `${eol}${rest}${eol}` : ''}`, written, skipped };
 }
 
 /**
@@ -435,4 +480,5 @@ module.exports = {
   isSafeSkillName,
   stripBom,
   GEMINI_CONTEXT_FILES,
+  hasRootDocFallback,
 };

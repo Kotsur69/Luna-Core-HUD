@@ -27,6 +27,9 @@ function harness(setupOverrides = {}) {
     agyStatus: async () => (calls.push(['agyStatus']), { ok: true, available: true, enabled: true, profile: null, mirroredAt: null, lastError: null }),
     setAgyEnabled: async (on) => (calls.push(['setAgyEnabled', on]), { ok: true, available: true, enabled: on, profile: null, mirroredAt: null, lastError: null }),
     syncAgy: async () => (calls.push(['syncAgy']), { ok: true, profile: 'coding', servers: 1, skills: 2, skipped: 0, warnings: [] }),
+    codexStatus: async () => (calls.push(['codexStatus']), { ok: true, available: true, enabled: true, profile: null, mirroredAt: null, lastError: null }),
+    setCodexEnabled: async (on) => (calls.push(['setCodexEnabled', on]), { ok: true, available: true, enabled: on, profile: null, mirroredAt: null, lastError: null }),
+    syncCodex: async () => (calls.push(['syncCodex']), { ok: true, profile: 'coding', servers: 1, skills: 2, skipped: 0, warnings: [] }),
     ...setupOverrides,
   };
   registerClaudeSetupIpc({ ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) }, setup });
@@ -60,12 +63,15 @@ const BAD_PAYLOADS = [
   'x'.repeat(41),
 ];
 
-test('exactly the seven channels', () => {
+test('exactly the ten channels', () => {
   assert.deepEqual(harness().channels, [
     'claudeSetup:agySetEnabled',
     'claudeSetup:agyStatus',
     'claudeSetup:agySync',
     'claudeSetup:apply',
+    'claudeSetup:codexSetEnabled',
+    'claudeSetup:codexStatus',
+    'claudeSetup:codexSync',
     'claudeSetup:list',
     'claudeSetup:preview',
     'claudeSetup:status',
@@ -93,6 +99,22 @@ test('agySetEnabled takes a real boolean only', async () => {
   assert.equal((await h.call('claudeSetup:agySetEnabled', false)).enabled, false);
   assert.equal((await h.call('claudeSetup:agySetEnabled', true)).enabled, true);
   assert.deepEqual(h.calls, [['setAgyEnabled', false], ['setAgyEnabled', true]]);
+});
+
+test('codex channels: status and sync take no payload, the toggle a real boolean only', async () => {
+  const h = harness();
+  for (const payload of [42, true, 'coding', {}, [], '']) {
+    assert.deepEqual(await h.call('claudeSetup:codexSync', payload), { ok: false, error: 'bad-payload' }, JSON.stringify(payload));
+    assert.deepEqual(await h.call('claudeSetup:codexStatus', payload), { ok: false, error: 'bad-payload' }, JSON.stringify(payload));
+  }
+  for (const payload of [undefined, null, 'true', 1, {}, [true]]) {
+    assert.deepEqual(await h.call('claudeSetup:codexSetEnabled', payload), { ok: false, error: 'bad-payload' }, JSON.stringify(payload));
+  }
+  assert.deepEqual(h.calls, []);
+  assert.equal((await h.call('claudeSetup:codexSync')).ok, true);
+  assert.equal((await h.call('claudeSetup:codexStatus', null)).ok, true);
+  assert.equal((await h.call('claudeSetup:codexSetEnabled', false)).enabled, false);
+  assert.deepEqual(h.calls, [['syncCodex'], ['codexStatus'], ['setCodexEnabled', false]]);
 });
 
 test('an agy call that throws becomes {ok:false}', async () => {

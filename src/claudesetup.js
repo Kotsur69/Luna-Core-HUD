@@ -26,9 +26,10 @@
 //     call resolves {ok:true, ...} or {ok:false, error}; nothing throws.
 //     Calls run one at a time, so a fetch never races a `use`.
 //   * After a real `use` (never a dry run) the applied setup is mirrored into
-//     Antigravity (src/agysetupmirror.js) when that toggle is on. Its outcome
-//     rides along as `agy`; a failed or crashed mirror never fails the switch.
-//     A manual "sync to agy now" runs in the same one-at-a-time queue.
+//     Antigravity (src/agysetupmirror.js) and Codex CLI
+//     (src/codexsetupmirror.js), each when its toggle is on. The outcomes ride
+//     along as `agy` / `codex`; a failed or crashed mirror never fails the
+//     switch. A manual "sync now" runs in the same one-at-a-time queue.
 // ============================================================================
 
 'use strict';
@@ -172,14 +173,14 @@ function normalizeUse(name, data) {
   };
 }
 
-const AGY_ERROR_RE = /^[a-z][a-z-]{0,39}$/;
+const MIRROR_ERROR_RE = /^[a-z][a-z-]{0,39}$/;
 const names = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === 'string').length : 0);
 
-/** A mirror result (src/agysetupmirror.js) -> counts and short lines only; no paths, no MCP values. */
-function agySummary(res) {
+/** A mirror result (src/setupmirror.js) -> counts and short lines only; no paths, no MCP values. */
+function mirrorSummary(res) {
   if (!isObj(res)) return bad('failed');
   if (res.ok !== true) {
-    const error = typeof res.error === 'string' && AGY_ERROR_RE.test(res.error) ? res.error : 'failed';
+    const error = typeof res.error === 'string' && MIRROR_ERROR_RE.test(res.error) ? res.error : 'failed';
     return bad(error, typeof res.detail === 'string' ? oneLine(res.detail, MAX_DETAIL) : '');
   }
   return {
@@ -194,9 +195,9 @@ function agySummary(res) {
 }
 
 /** The mirror's status -> whitelisted fields. */
-function agyStatusOf(res) {
+function mirrorStatusOf(res) {
   if (!isObj(res) || res.ok !== true) return bad('failed');
-  const last = isObj(res.lastError) ? agySummary({ ok: false, ...res.lastError }) : null;
+  const last = isObj(res.lastError) ? mirrorSummary({ ok: false, ...res.lastError }) : null;
   return {
     ok: true,
     available: res.available === true,
@@ -276,7 +277,8 @@ const defaultLog = (line) => console.error(line);
  *   getEnv?:()=>Record<string,string>, execFile?:Function, kill?:(pid:number)=>Promise<boolean>|boolean,
  *   fs?:{existsSync:(p:string)=>boolean}, platform?:string,
  *   timeouts?:Partial<typeof DEFAULT_TIMEOUTS>, log?:(line:string)=>void,
- *   agyMirror?:ReturnType<typeof import('./agysetupmirror').createAgyMirror>|null}} [deps]
+ *   agyMirror?:ReturnType<typeof import('./agysetupmirror').createAgyMirror>|null,
+ *   codexMirror?:ReturnType<typeof import('./codexsetupmirror').createCodexMirror>|null}} [deps]
  */
 function createClaudeSetup(deps = {}) {
   const repoDir = deps.repoDir || path.join(os.homedir(), REPO_DIRNAME);
@@ -289,8 +291,9 @@ function createClaudeSetup(deps = {}) {
   const log = deps.log || defaultLog;
   const timeouts = { ...DEFAULT_TIMEOUTS, ...(isObj(deps.timeouts) ? deps.timeouts : {}) };
   const kill = deps.kill || ((pid) => killTree(pid, { platform, execFile, kill: process.kill.bind(process) }));
-  // src/agysetupmirror.js (or null: no Antigravity mirroring at all).
+  // src/agysetupmirror.js / src/codexsetupmirror.js (or null: no mirroring into that CLI).
   const agyMirror = deps.agyMirror || null;
+  const codexMirror = deps.codexMirror || null;
   // Only ever pointed at repoDir after a clone LunaCore itself started there
   // failed (the folder did not exist before). Retries ride out a git child
   // that still holds a file for a moment after the kill.
@@ -444,27 +447,12 @@ function createClaudeSetup(deps = {}) {
     const out = normalizeUse(name, res.data);
     if (out.running === null) out.running = await countRunning();
     if (!dryRun) {
-      const agy = await mirrorAfterUse(name);
+      const agy = await agyCalls.afterUse(name);
       if (agy) out.agy = agy;
+      const codex = await codexCalls.afterUse(name);
+      if (codex) out.codex = codex;
     }
     return out;
-  }
-
-  /**
-   * After a real `use`: mirror into agy when that is on. The Claude switch has
-   * already happened, so nothing here may fail it - every outcome, a crash
-   * included, comes back as `agy` beside the switch's own {ok:true}.
-   * null = mirroring is off (or not wired).
-   */
-  async function mirrorAfterUse(name) {
-    if (!agyMirror) return null;
-    try {
-      if (!(await agyMirror.isEnabled())) return null;
-      return agySummary(await agyMirror.sync(name));
-    } catch (err) {
-      log(`[claudesetup] agy mirror crashed: ${errText(err)}`);
-      return bad('failed');
-    }
   }
 
   // ---- the four calls -----------------------------------------------------------
@@ -541,47 +529,88 @@ function createClaudeSetup(deps = {}) {
     });
   }
 
-  // ---- Antigravity (agy) mirror -------------------------------------------------
+  // ---- mirrors into other CLIs (agy, Codex) --------------------------------------
 
-  /** -> {ok, available, enabled, profile, mirroredAt, lastError} | {ok:false, error}. */
-  async function agyStatus() {
-    if (!agyMirror) return bad('agy-off');
-    try {
-      return agyStatusOf(await agyMirror.status());
-    } catch (err) {
-      log(`[claudesetup] agy status crashed: ${errText(err)}`);
-      return bad('failed');
-    }
-  }
+  /**
+   * The widget's calls for one mirror. `label` names it in logs and in the
+   * error a missing mirror answers ('agy-off' / 'codex-off').
+   */
+  function mirrorCalls(mirror, label) {
+    const off = `${label}-off`;
 
-  /** Saves the "also apply to agy" toggle, then answers the new status. */
-  async function setAgyEnabled(on) {
-    if (typeof on !== 'boolean') return bad('bad-payload');
-    if (!agyMirror) return bad('agy-off');
-    try {
-      await agyMirror.setEnabled(on);
-    } catch (err) {
-      log(`[claudesetup] agy toggle failed: ${errText(err)}`);
-      return bad('failed');
-    }
-    return agyStatus();
-  }
-
-  /** "Sync to agy now": mirrors whatever ~/.claude holds, toggle or not. Never during a switch. */
-  function syncAgy() {
-    if (!agyMirror) return Promise.resolve(bad('agy-off'));
-    if (applying) return Promise.resolve(bad('busy'));
-    return serial(async () => {
+    /** -> {ok, available, enabled, profile, mirroredAt, lastError} | {ok:false, error}. */
+    async function statusOf() {
+      if (!mirror) return bad(off);
       try {
-        return agySummary(await agyMirror.sync(null));
+        return mirrorStatusOf(await mirror.status());
       } catch (err) {
-        log(`[claudesetup] agy sync crashed: ${errText(err)}`);
+        log(`[claudesetup] ${label} status crashed: ${errText(err)}`);
         return bad('failed');
       }
-    });
+    }
+
+    /** Saves the "also apply to <cli>" toggle, then answers the new status. */
+    async function setEnabled(on) {
+      if (typeof on !== 'boolean') return bad('bad-payload');
+      if (!mirror) return bad(off);
+      try {
+        await mirror.setEnabled(on);
+      } catch (err) {
+        log(`[claudesetup] ${label} toggle failed: ${errText(err)}`);
+        return bad('failed');
+      }
+      return statusOf();
+    }
+
+    /** "Sync now": mirrors whatever ~/.claude holds, toggle or not. Never during a switch. */
+    function syncNow() {
+      if (!mirror) return Promise.resolve(bad(off));
+      if (applying) return Promise.resolve(bad('busy'));
+      return serial(async () => {
+        try {
+          return mirrorSummary(await mirror.sync(null));
+        } catch (err) {
+          log(`[claudesetup] ${label} sync crashed: ${errText(err)}`);
+          return bad('failed');
+        }
+      });
+    }
+
+    /**
+     * After a real `use`: mirror when that is on. The Claude switch has already
+     * happened, so nothing here may fail it - every outcome, a crash included,
+     * comes back beside the switch's own {ok:true}. null = off (or not wired).
+     */
+    async function afterUse(name) {
+      if (!mirror) return null;
+      try {
+        if (!(await mirror.isEnabled())) return null;
+        return mirrorSummary(await mirror.sync(name));
+      } catch (err) {
+        log(`[claudesetup] ${label} mirror crashed: ${errText(err)}`);
+        return bad('failed');
+      }
+    }
+
+    return { status: statusOf, setEnabled, sync: syncNow, afterUse };
   }
 
-  return { list, status, preview, apply, agyStatus, setAgyEnabled, syncAgy, repoDir };
+  const agyCalls = mirrorCalls(agyMirror, 'agy');
+  const codexCalls = mirrorCalls(codexMirror, 'codex');
+
+  return {
+    list,
+    status,
+    preview,
+    apply,
+    agyStatus: agyCalls.status,
+    setAgyEnabled: agyCalls.setEnabled,
+    syncAgy: agyCalls.sync,
+    codexStatus: codexCalls.status,
+    setCodexEnabled: codexCalls.setEnabled,
+    syncCodex: codexCalls.sync,
+    repoDir,
+  };
 }
 
 module.exports = {

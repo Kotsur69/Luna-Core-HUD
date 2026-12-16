@@ -969,6 +969,16 @@
         <button type="button" id="claude-setup-agy-sync" class="claude-setup__btn" data-i18n="claudesetup.agy.sync">Synchronizuj z agy teraz</button>
         <p id="claude-setup-agy-status" class="claude-setup__note claude-setup__agy-status" role="status" aria-live="polite" hidden></p>
       </div>
+      <!-- Codex CLI mirror (src/codexsetupmirror.js): the same into ~/.codex
+           (AGENTS.md, config.toml MCP servers, skills). Same row style as agy's. -->
+      <div class="claude-setup__agy">
+        <label class="clip-toggle claude-setup__agy-toggle">
+          <input type="checkbox" id="claude-setup-codex-toggle" />
+          <span data-i18n="claudesetup.codex.toggle">Zastosuj tez w Codex CLI</span>
+        </label>
+        <button type="button" id="claude-setup-codex-sync" class="claude-setup__btn" data-i18n="claudesetup.codex.sync">Synchronizuj z Codex teraz</button>
+        <p id="claude-setup-codex-status" class="claude-setup__note claude-setup__agy-status" role="status" aria-live="polite" hidden></p>
+      </div>
       <p class="hint" data-i18n="claudesetup.hint">Zmienia ~/.claude dla wszystkich nowych sesji. Dzialajace zakladki trzeba zrestartowac.</p>
     </div>
   </template>

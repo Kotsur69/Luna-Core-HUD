@@ -80,6 +80,9 @@ const IDS = {
   'claude-setup-agy-toggle': 'input',
   'claude-setup-agy-sync': 'button',
   'claude-setup-agy-status': 'p',
+  'claude-setup-codex-toggle': 'input',
+  'claude-setup-codex-sync': 'button',
+  'claude-setup-codex-status': 'p',
 };
 
 function fakeRoot() {
@@ -107,6 +110,10 @@ const bridge = {
   agy: { ok: true, available: true, enabled: true, profile: null, mirroredAt: null, lastError: null },
   applyAgy: null, // the `agy` field of the next apply() answer
   agySyncAnswer: null, // override for the next agySync() only
+  // Codex CLI mirror, the same shapes on its own call list.
+  codexCalls: [],
+  codex: { ok: true, available: true, enabled: false, profile: 'coding', mirroredAt: '2026-12-16T10:00:00.000Z', lastError: null },
+  applyCodex: null,
 };
 
 globalThis.window = {
@@ -141,8 +148,10 @@ globalThis.window = {
       bridge.calls.push(['apply', name]);
       bridge.active = name;
       const agy = bridge.applyAgy ? { agy: bridge.applyAgy } : {};
+      const codex = bridge.applyCodex ? { codex: bridge.applyCodex } : {};
       bridge.applyAgy = null;
-      return { ok: true, profile: name, steps: [], warnings: [], running: 2, tokens: 4200, ...agy };
+      bridge.applyCodex = null;
+      return { ok: true, profile: name, steps: [], warnings: [], running: 2, tokens: 4200, ...agy, ...codex };
     },
     claudeSetupAgyStatus: async () => {
       bridge.agyCalls.push(['agyStatus']);
@@ -158,6 +167,19 @@ globalThis.window = {
       const answer = bridge.agySyncAnswer || { ok: true, profile: bridge.active, mirroredAt: '2026-11-16T12:00:00.000Z', servers: 1, skills: 3, skipped: 0, warnings: [] };
       bridge.agySyncAnswer = null;
       return answer;
+    },
+    claudeSetupCodexStatus: async () => {
+      bridge.codexCalls.push(['codexStatus']);
+      return { ...bridge.codex };
+    },
+    claudeSetupCodexSetEnabled: async (on) => {
+      bridge.codexCalls.push(['codexSetEnabled', on]);
+      bridge.codex = { ...bridge.codex, enabled: on };
+      return { ...bridge.codex };
+    },
+    claudeSetupCodexSync: async () => {
+      bridge.codexCalls.push(['codexSync']);
+      return { ok: true, profile: bridge.active, mirroredAt: '2026-12-16T10:00:00.000Z', servers: 2, skills: 1, skipped: 1, warnings: [] };
     },
   },
 };
@@ -426,4 +448,50 @@ test('a failed agy status read keeps the loaded state and says it failed', async
     window.lunacore.claudeSetupAgyStatus = original;
     unmount();
   }
+});
+
+// ---- the Codex CLI mirror row ------------------------------------------------
+
+test('the Codex row loads its own state beside agy: toggle off, last synced profile', async () => {
+  const els = mount();
+  await settle();
+  bridge.codexCalls = [];
+  els['claude-setup-refresh'].fire('click');
+  await settle();
+  assert.deepEqual(bridge.codexCalls, [['codexStatus']], 'a refresh re-reads the Codex status');
+  assert.equal(els['claude-setup-codex-toggle'].checked, false);
+  assert.equal(els['claude-setup-codex-sync'].disabled, false);
+  assert.match(els['claude-setup-codex-status'].textContent, /^claudesetup\.codex\.last /);
+  unmount();
+});
+
+test('the Codex toggle and Sync now go to the Codex calls only', async () => {
+  const els = mount();
+  await settle();
+  bridge.codexCalls = [];
+  bridge.agyCalls = [];
+  els['claude-setup-codex-toggle'].checked = true;
+  els['claude-setup-codex-toggle'].fire('change');
+  await settle();
+  els['claude-setup-codex-sync'].fire('click');
+  await settle();
+  assert.deepEqual(bridge.codexCalls, [['codexSetEnabled', true], ['codexSync'], ['codexStatus']]);
+  assert.deepEqual(bridge.agyCalls, []);
+  assert.match(els['claude-setup-codex-status'].textContent, /^claudesetup\.codex\.synced .*"servers":2/);
+  unmount();
+});
+
+test('a switch whose Codex mirror failed still switches; the Codex line shows its error', async () => {
+  const els = mount();
+  await settle();
+  bridge.applyCodex = { ok: false, error: 'toml-mcp-table', detail: 'config.toml' };
+  els['claude-setup-select'].value = 'minimal';
+  els['claude-setup-select'].fire('change');
+  await settle();
+  els['claude-setup-apply'].fire('click');
+  await settle();
+  assert.match(els['claude-setup-note'].textContent, /^claudesetup\.applied/);
+  assert.equal(els['claude-setup-codex-status'].textContent, 'claudesetup.codex.err.mcpTable (config.toml)');
+  assert.ok(els['claude-setup-codex-status'].classList.contains('is-error'));
+  unmount();
 });

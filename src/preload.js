@@ -765,6 +765,10 @@ contextBridge.exposeInMainWorld('lunacore', {
   claudeSetupAgySetEnabled: (on) => ipcRenderer.invoke('claudeSetup:agySetEnabled', on === true),
   /** Mirrors ~/.claude into agy now. Promise<{ok, profile, servers, skills, skipped, warnings} | {ok:false, error}>. */
   claudeSetupAgySync: () => ipcRenderer.invoke('claudeSetup:agySync'),
+  // Codex CLI mirror of the applied setup (src/codexsetupmirror.js), same shapes as agy's.
+  claudeSetupCodexStatus: () => ipcRenderer.invoke('claudeSetup:codexStatus'),
+  claudeSetupCodexSetEnabled: (on) => ipcRenderer.invoke('claudeSetup:codexSetEnabled', on === true),
+  claudeSetupCodexSync: () => ipcRenderer.invoke('claudeSetup:codexSync'),
 
   // --- Host mode in this HUD (src/hostmodeipc.js) ---
   /** action: 'status' | 'start' | 'stop' | 'make-default' (whitelisted in main).

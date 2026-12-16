@@ -74,6 +74,7 @@ function harness({
   env = { PATH: '/bin', HOME: '/fake-home' },
   killEndsChild = false,
   agyMirror = null,
+  codexMirror = null,
 } = {}) {
   const files = new Set(exists);
   const calls = [];
@@ -120,6 +121,7 @@ function harness({
     timeouts,
     log: (line) => logs.push(line),
     agyMirror,
+    codexMirror,
   });
   return { setup, calls, kills, removed, files, logs, kinds: () => calls.map((c) => c.kind) };
 }
@@ -592,6 +594,53 @@ test('agy: without a mirror the agy calls answer agy-off', async () => {
   assert.deepEqual(await h.setup.syncAgy(), { ok: false, error: 'agy-off' });
   assert.deepEqual(await h.setup.setAgyEnabled(true), { ok: false, error: 'agy-off' });
   assert.equal('agy' in (await h.setup.apply('minimal')), false);
+});
+
+// ---- the Codex CLI mirror after `use` ---------------------------------------------
+
+test('codex: a real `use` mirrors into Codex beside agy, each reported on its own', async () => {
+  const agy = fakeMirror();
+  const codex = fakeMirror({ result: { ok: false, error: 'toml-mcp-table', detail: 'config.toml' } });
+  const h = harness({ agyMirror: agy, codexMirror: codex });
+  const res = await h.setup.apply('minimal');
+  assert.equal(res.ok, true);
+  assert.deepEqual(agy.syncs, ['minimal']);
+  assert.deepEqual(codex.syncs, ['minimal']);
+  assert.equal(res.agy.ok, true);
+  assert.deepEqual(res.codex, { ok: false, error: 'toml-mcp-table', detail: 'config.toml' });
+});
+
+test('codex: off means no sync and no codex field; a crash never fails `use`', async () => {
+  const off = fakeMirror({ enabled: false });
+  const h1 = harness({ codexMirror: off });
+  const res1 = await h1.setup.apply('minimal');
+  assert.deepEqual(off.syncs, []);
+  assert.equal('codex' in res1, false);
+
+  const h2 = harness({ codexMirror: fakeMirror({ throws: true }) });
+  const res2 = await h2.setup.apply('minimal');
+  assert.equal(res2.ok, true);
+  assert.deepEqual(res2.codex, { ok: false, error: 'failed' });
+  assert.ok(h2.logs.some((l) => /codex mirror crashed/.test(l)));
+});
+
+test('codex: status, toggle and manual sync answer whitelisted fields; without a mirror codex-off', async () => {
+  const mirror = fakeMirror();
+  const h = harness({ codexMirror: mirror });
+  assert.deepEqual(await h.setup.codexStatus(), {
+    ok: true, available: true, enabled: true, profile: 'coding', mirroredAt: '2026-11-16T12:00:00.000Z', lastError: null,
+  });
+  assert.deepEqual(await h.setup.setCodexEnabled('yes'), { ok: false, error: 'bad-payload' });
+  assert.equal((await h.setup.setCodexEnabled(false)).ok, true);
+  assert.deepEqual(mirror.toggles, [false]);
+  const synced = await h.setup.syncCodex();
+  assert.equal(synced.servers, 2);
+  assert.deepEqual(mirror.syncs, [null]);
+
+  const bare = harness();
+  assert.deepEqual(await bare.setup.codexStatus(), { ok: false, error: 'codex-off' });
+  assert.deepEqual(await bare.setup.syncCodex(), { ok: false, error: 'codex-off' });
+  assert.deepEqual(await bare.setup.setCodexEnabled(true), { ok: false, error: 'codex-off' });
 });
 
 // ---- the widget's wiring (renderer side) -------------------------------------------
