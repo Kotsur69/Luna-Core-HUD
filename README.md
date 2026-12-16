@@ -7,7 +7,88 @@ center, clickable action buttons on the left, and a status monitor on the right.
 It adds control and visibility **without spending a single extra token** — it never
 injects prompts or touches the `claude` binary.
 
-> **Current release: v0.42.0 — Revert the guilty merge on a post-merge compile error.**
+> **Current release: v0.43.0 — Codex CLI gets your Claude setup, macOS support and HUD-phone parity.**
+> - mirror the applied Claude setup into Codex CLI, like agy
+> - inbox cleanup on agy through the Gmail API
+> - wire before-quit cleanup, macOS UI unsupported states, and darwin unit
+>   tests
+> - support macOS remote host chat, setup, repos, and snapshots
+> - add macOS implementations and explicit unsupported states for system
+>   widget backends
+> - port session watchers, usage parsers, and hooks to macOS paths
+> - support macOS login PATH, POSIX launchers, Cmd shortcuts, and
+>   platform-aware UI
+> - phone session chip + panel instead of the always-on strip
+> - add centralized OS abstraction and migrate core process/port/shell/path
+>   modules
+> - add unsigned macOS dmg/zip target and icon.icns
+> - resume now - skip a retry wait from the HUD
+> - everything the phone can do, the HUD can do too (PC first)
+> - answer decisions and send run feedback from the HUD
+> - wake God Mode and Luna's Work when a Claude account has room again
+> - give Luna's Work roles on agy the same MCP tools as Claude
+> - add addTags/removeTags to luna_todo_update
+> - ask Mati after a failed rollback or a harness loop
+> - add luna-mail CLI to send email from the owner's Gmail
+> - Fix: Codex usage never shows a reset window or an expired login as
+>   current
+> - Fix: grey the 5h row when the weekly hits its reserve cap
+> - Fix: detach voiceDuck before narration stop on quit and guard in-flight
+>   volume ducking
+> - Fix: retry an empty Unity Pipeline reply during a domain reload
+> - Fix: skip npm ci where a lockfile has no package.json
+> - Fix: one refused unit no longer blocks the whole PC push
+> - Fix: compare a named file's top folder by exact case
+> - Fix: dark reject-reason and project pickers in the memory window
+> - Fix: fail an inbox preview without buckets; offer agy model variants
+> - Fix: fail over on the CLI's grace-allowance limit notice
+> - Fix: run connector jobs on the stored login, not the failover token
+> - Fix: await darwin killTree on host shutdown and tighten path/shell
+>   guards
+> - Fix: harden path boundary checks and symmetric realpath matching on
+>   macOS
+> - Fix: avoid literal home path in provider hint and keep Shift guard
+>   inline in paste chord
+> - Fix: handle Windows paths and macOS tmpdir/eol in cross-platform tests
+> - Fix: bind workers whose conversation has no recorded workspace
+> - Fix: resolve the protected config dir before the attachment guard
+> - Fix: carry LunaCore's design/ appends over the checkout fast-forward
+> - Fix: answer the "modified externally" dialog in God Mode worktree
+>   editors
+> - Fix: convert the pool summary modules so the phone app starts again
+> - Fix: pass the driver's own number fields on key, button and axis steps
+> - Fix: answer the Unity editor's "modified externally" dialog when a wait
+>   stalls
+> - Fix: set aside scenes the Unity editor re-saved so the checkout can
+>   fast-forward
+> - Fix: pre-approve a role's MCP tools so headless agy can use them
+> - Fix: load the tab profiles before a saved run resumes at boot
+> - Fix: re-check a 401-rejected token by itself instead of waiting for a
+>   click
+> - Fix: a playtest that played nothing is inconclusive, not a 0
+> - Fix: wait for MCP connectors on non-lean Claude jobs
+> - Fix: stop the continue loop on a rejected account token (401)
+> - Fix: end a Claude limit wait once an account is free again
+> - Fix: a rollback that throws asks Mati like a failed one
+> - Fix: harden the Unity editor guard after review
+> - Fix: keep builders off the main Unity editor, verify editor code in
+>   worktree editors
+> - Fix: confirm a step format mismatch with a no-op probe before falling
+>   back
+> - Fix: confirm a built card from a journey only on a plain pass line
+> - Fix: validated game step types, dialect fallback, stop play mode before
+>   scene open
+> - Fix: playtest the current milestone first and check every built card
+> - Fix: close the parked-build races from review
+> - Fix: clean up the tree-restore worktree directly and keep both failure
+>   causes
+> - Fix: fail over builders limited on their first turn
+> - Fix: restore the checkpoint tree when the rollback revert conflicts
+> - Fix: list the agy Argon row only when agy reports it
+> - Fix: fast-forward past the editor's own untracked .meta
+> - Fix: run Claude builds on a real Claude profile, never the active tab's
+>
+> **v0.42.0 — Revert the guilty merge on a post-merge compile error.**
 > - revert the guilty merge on a post-merge compile error
 > - two-pass loudness, absolute ffmpeg, audioPost in tool schemas
 > - Fix: a profile's own Unity check stays red when its output shows a real
