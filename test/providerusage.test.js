@@ -261,10 +261,48 @@ test('Codex: falls back to the newest rollout log when the backend fails', async
     },
     files: { '/home/u/.codex/sessions/2026/10/20/rollout-a.jsonl': CODEX_ROLLOUT },
   });
-  const usage = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, deps);
+  // 11:45: after the logged event, before its 5 h window resets at 12:00 (NOW is that reset instant).
+  const usage = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-10-20T11:45:00Z') });
   assert.equal(usage.status, 'ok');
   assert.equal(usage.detail, 'rollout');
   assert.equal(usage.limits[0].percentUsed, 42);
+});
+
+const ROLLOUT_DIRS = {
+  '/home/u/.codex/sessions': ['2026'],
+  '/home/u/.codex/sessions/2026': ['10'],
+  '/home/u/.codex/sessions/2026/10': ['20'],
+  '/home/u/.codex/sessions/2026/10/20': ['rollout-a.jsonl'],
+};
+const ROLLOUT_FILES = { '/home/u/.codex/sessions/2026/10/20/rollout-a.jsonl': CODEX_ROLLOUT };
+const EXPIRED_LOGIN = {
+  files: { ...ROLLOUT_FILES, '/home/u/.codex/auth.json': JSON.stringify({ tokens: { access_token: 'old', account_id: 'acc' } }) },
+  responses: { 'chatgpt.com/backend-api/wham/usage': { status: 401, body: '{"error":"expired"}' } },
+};
+
+test('Codex rollout fallback: a window whose reset has passed is dropped, never shown as current', async () => {
+  // The log's 5 h window reset at 12:00 and its weekly one at 13:30; at 13:00 only the weekly is current.
+  const { deps } = fakeDeps({ dirs: ROLLOUT_DIRS, files: ROLLOUT_FILES });
+  const usage = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-10-20T13:00:00Z') });
+  assert.equal(usage.status, 'ok');
+  assert.deepEqual(usage.limits.map((l) => l.percentUsed), [61]);
+
+  // A month later every window has reset: no stale bars, the "run codex" line instead.
+  const later = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-11-20T12:00:00Z') });
+  assert.equal(later.status, 'unsupported');
+  assert.deepEqual(later.limits, []);
+});
+
+test('Codex: an expired ChatGPT login marks the log reading stale and says so', async () => {
+  const { deps } = fakeDeps({ dirs: ROLLOUT_DIRS, ...EXPIRED_LOGIN });
+  const usage = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-10-20T13:00:00Z') });
+  assert.equal(usage.status, 'ok');
+  assert.equal(usage.detail, 'stale');
+  assert.match(usage.errorMessage, /login expired/i);
+
+  const gone = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-11-20T12:00:00Z') });
+  assert.equal(gone.status, 'unsupported');
+  assert.match(gone.errorMessage, /login expired/i);
 });
 
 test('Codex: nothing anywhere -> not available, not an error', async () => {

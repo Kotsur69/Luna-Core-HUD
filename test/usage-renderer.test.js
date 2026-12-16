@@ -320,7 +320,8 @@ test('usage visibility strings exist in pl and en, and the Settings selects exis
   const pl = src.slice(0, enAt);
   const en = src.slice(enAt);
   const keys = [
-    'usage.google.unavailable', 'usage.google.stale', 'usage.visibility.title', 'usage.visibility.hint',
+    'usage.google.unavailable', 'usage.google.stale', 'usage.codex.unavailable', 'usage.codex.stale',
+    'usage.visibility.title', 'usage.visibility.hint',
     'usage.visibility.claudeTab', 'usage.visibility.agyTab',
     ...Object.keys(vis.USAGE_PRESETS).map((p) => `usage.visibility.preset.${p}`),
   ];

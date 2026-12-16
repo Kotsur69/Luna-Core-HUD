@@ -686,6 +686,7 @@ function usageGrid(sources, withAccount) {
 function providerMessageKey(entry) {
   if (entry.status === 'unconfigured') return 'usage.other.unconfigured';
   if (entry.status === 'error') return 'usage.unavailable';
+  if (entry.providerId === 'codex') return 'usage.codex.unavailable';
   return entry.providerId === 'antigravity' ? 'usage.google.unavailable' : 'usage.other.notAvailable';
 }
 
@@ -709,10 +710,12 @@ function usageProviderBlock(entry) {
   if (limits.length > 0) {
     const { sources, withAccount } = providerSources(entry, limits);
     block.appendChild(usageGrid(sources, withAccount));
-    // A last good reading kept while agy's login is expired (src/agyusage.js).
+    // A last good reading kept while the login is expired (agy: src/agyusage.js,
+    // Codex: its newest session log while the ChatGPT token is expired).
     if (entry.detail === 'stale') {
       const when = fmtAgo(entry.updatedAt);
-      const msg = usageMessage('usage.google.stale', { when: when || '?' });
+      const staleKey = entry.providerId === 'codex' ? 'usage.codex.stale' : 'usage.google.stale';
+      const msg = usageMessage(staleKey, { when: when || '?' });
       if (entry.errorMessage) msg.title = entry.errorMessage;
       block.appendChild(msg);
     }

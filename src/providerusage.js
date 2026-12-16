@@ -37,6 +37,7 @@ const { isAgyCommand } = require('./launch');
 const REQUEST_TIMEOUT_MS = 8000;
 /** How many newest day folders of Codex rollouts are searched. */
 const CODEX_DAYS_SCANNED = 7;
+const CODEX_LOGIN_EXPIRED = 'Codex login expired - run codex once to refresh it';
 const CODE_ASSIST_HOST = 'cloudcode-pa.googleapis.com';
 
 /** Templates that are Claude itself, local models, or no model at all. */
@@ -159,6 +160,7 @@ async function fetchCodex(profile, deps) {
   const home = path.join(deps.homedir(), '.codex');
   const auth = safeJson((() => { try { return deps.readFile(path.join(home, 'auth.json')); } catch { return ''; } })());
   const tokens = auth && auth.tokens;
+  let loginExpired = false;
   if (tokens && tokens.access_token) {
     const res = await deps.request({
       host: 'chatgpt.com',
@@ -170,10 +172,19 @@ async function fetchCodex(profile, deps) {
     });
     const limits = res.status === 200 ? parse.parseCodexUsageResponse(safeJson(res.body), now) : null;
     if (limits) return result(profile, 'ok', limits, null, { now, detail: 'chatgpt' });
+    // LunaCore never refreshes the ChatGPT token; running codex does.
+    loginExpired = res.status === 401 || res.status === 403;
   }
+  const expiredNote = loginExpired ? CODEX_LOGIN_EXPIRED : null;
   const fromLog = latestCodexRollout(home, deps);
-  if (fromLog) return result(profile, 'ok', fromLog.limits, null, { now: fromLog.at || now, detail: 'rollout' });
-  return notAvailable(profile, 'No Codex rate limits yet (sign in with ChatGPT and run codex once)', now);
+  // A window whose reset has passed since the log was written says nothing
+  // about now: drop it rather than show an old percentage as current.
+  const current = fromLog ? fromLog.limits.filter((l) => !l.resetsAt || Date.parse(l.resetsAt) > now) : [];
+  if (current.length) {
+    const detail = loginExpired ? 'stale' : 'rollout';
+    return result(profile, 'ok', current, expiredNote, { now: fromLog.at || now, detail });
+  }
+  return notAvailable(profile, expiredNote || 'No current Codex rate limits (sign in with ChatGPT and run codex once)', now);
 }
 
 /** Newest rollout file under ~/.codex/sessions/YYYY/MM/DD with rate limits. */
