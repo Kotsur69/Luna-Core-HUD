@@ -288,7 +288,11 @@ function addProject(entry) {
   const id = uniqueId(slugify(label), existingIds);
 
   const local = readJson(localFile()) || {};
-  const list = Array.isArray(local.projects) ? local.projects.slice() : [];
+  // A re-added project regenerates the id it had before removal. Drop any
+  // stale entry stored under that id and lift its tombstone; otherwise
+  // loadProjects() hides the new entry and cloud sync spreads it as a deletion.
+  const list = Array.isArray(local.projects) ? local.projects.filter((p) => !p || p.id !== id) : [];
+  const removedIds = Array.isArray(local.removedIds) ? local.removedIds.filter((r) => r !== id) : [];
   // Stored home-relative ("~\...") so the cloud-synced entry resolves on the
   // other machines too, whatever their user name is.
   const remote = typeof entry.remote === 'string' && entry.remote.startsWith('https://github.com/') ? entry.remote : null;
@@ -297,7 +301,7 @@ function addProject(entry) {
   paths.ensureUserDir();
   fs.writeFileSync(
     localFile(),
-    JSON.stringify({ ...local, projects: list }, null, 2) + '\n',
+    JSON.stringify({ ...local, projects: list, removedIds }, null, 2) + '\n',
     'utf8'
   );
 
