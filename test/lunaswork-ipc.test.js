@@ -994,3 +994,14 @@ test('publicStatus carries the step-failure count and its max for the retry line
   assert.equal(publicStatus(base, () => true).stepFailures, null);
   assert.equal(publicStatus({ ...base, failures: { count: 'x' } }, () => true).stepFailures, null);
 });
+
+test('publicStatus carries the tool-down pause count, its max and the tool for the pause line', () => {
+  const base = { runId: 'lwabc1', waitUntil: 9, waitReason: 'toolDown' };
+  assert.deepEqual(publicStatus({ ...base, toolDownPauses: 5, maxToolDownPauses: 6, toolDownTool: 'unity' }, () => true).toolDown, { count: 5, max: 6, tool: 'unity' });
+  // No tool recorded (a run from before the field): a generic name.
+  assert.deepEqual(publicStatus({ ...base, toolDownPauses: 1, maxToolDownPauses: 6 }, () => true).toolDown, { count: 1, max: 6, tool: 'app' });
+  // A count past the max is clamped; a markup-looking tool name falls back.
+  assert.deepEqual(publicStatus({ ...base, toolDownPauses: 9, maxToolDownPauses: 6, toolDownTool: '<img>' }, () => true).toolDown, { count: 6, max: 6, tool: 'app' });
+  assert.equal(publicStatus({ ...base, toolDownPauses: 0, maxToolDownPauses: 6 }, () => true).toolDown, null);
+  assert.equal(publicStatus({ ...base, toolDownPauses: 2 }, () => true).toolDown, null);
+});

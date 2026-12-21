@@ -234,7 +234,7 @@ const { handbackDecisionLine, architectureBlock } = require('./lunasworkHandback
 const { createLoopHooks } = require('./lunasworkLoopHooks');
 const { closePhase } = require('./lunasworkUsage');
 const { togglesFor, spendCapsFor } = require('./lunasworkSettings');
-const { createToolGuard, TOOL_DOWN_REASON } = require('./lunasworkToolGuard');
+const { createToolGuard, TOOL_DOWN_REASON, MAX_TOOL_DOWN_PAUSES } = require('./lunasworkToolGuard');
 
 // Timed retry waits Mati may cut short from the HUD ("Resume now"): the run
 // only tries again sooner. Never a decision wait (prototype, rollbackFailed,
@@ -2178,6 +2178,10 @@ function createLunasWork(deps) {
       // The panel's "Retrying after error (N of 3)" line (lunasworkStatus.js).
       failures: run.failures ? { ...run.failures } : null,
       maxStepFailures: MAX_STEP_FAILURES,
+      // The panel's "unity not ready (5 of 6)" line (lunasworkStatus.js).
+      toolDownPauses: run.toolDownPauses,
+      maxToolDownPauses: MAX_TOOL_DOWN_PAUSES,
+      toolDownTool: run.toolDownTool,
       freeUntil: onFree() ? run.limitedUntil : null,
       agyUntil: onAgy() ? run.agyUntil : null,
       scores: scoresByMilestone(run.history),

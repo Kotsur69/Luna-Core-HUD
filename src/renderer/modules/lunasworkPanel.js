@@ -248,6 +248,12 @@ export function waitLine(s, timeOf = clock) {
     return { key: 'lw.run.retryingPlain', vars: { time } };
   }
   if (s.waitReason === 'godModeBusy') return { key: 'lw.run.godModeBusy', vars: { time } };
+  // A tool or its environment is down (src/lunasworkToolGuard.js): not a usage limit.
+  if (s.waitReason === 'toolDown') {
+    const d = s.toolDown;
+    if (d) return { key: 'lw.run.toolDown', vars: { tool: d.tool, count: d.count, max: d.max, time } };
+    return { key: 'lw.run.toolDownPlain', vars: { time } };
+  }
   // A failed rollback or a harness loop (src/lunasworkDecisionGates.js): the run waits for Mati.
   if (DECISION_WAITS.has(s.waitReason)) return { key: 'lw.run.waitDecision', vars: { time } };
   return { key: 'lw.run.waiting', vars: { time } };
