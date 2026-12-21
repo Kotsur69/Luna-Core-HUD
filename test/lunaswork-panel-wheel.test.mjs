@@ -53,6 +53,19 @@ test('waitLine: limit wait, error retry with its count, and God Mode busy read d
   assert.equal(waitLine(run({}), at), null);
 });
 
+// Seen live (run lwmxxg6fmg): Unity's missing scripts paused the playtest, and
+// the panel said only "WAIT - resumes at", which read as a usage limit.
+test('waitLine: a tool-down pause names the tool and the pause count', async () => {
+  const { waitLine } = await import('../src/renderer/modules/lunasworkPanel.js');
+  const at = (ms) => `T${ms}`;
+  assert.deepEqual(waitLine(run({ waitUntil: 5, waitReason: 'toolDown', toolDown: { count: 5, max: 6, tool: 'unity' } }), at), {
+    key: 'lw.run.toolDown',
+    vars: { tool: 'unity', count: 5, max: 6, time: 'T5' },
+  });
+  // An older main without the field still reads as a tool pause, not a limit.
+  assert.deepEqual(waitLine(run({ waitUntil: 5, waitReason: 'toolDown' }), at), { key: 'lw.run.toolDownPlain', vars: { time: 'T5' } });
+});
+
 test('roleModelChoices and roleModelLabel: live agy variants follow plain agy, saved variant stays offered', async () => {
   const { roleModelChoices, roleModelLabel } = await import('../src/renderer/modules/lunasworkPanel.js');
   const base = ['opus', 'sonnet', 'haiku', 'fable', 'agy', 'auto'];

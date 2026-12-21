@@ -13,7 +13,8 @@
 //                already asked about (never asked twice)
 //   isHarnessCard  a card whose files (the landed files when the build
 //                merged it, else its predicted files) touch only playtest
-//                harness code, or whose text / tags say it is harness work
+//                harness code; only a card without files is judged by its
+//                text / tags
 //   loopTrigger  STALL_ITERATIONS iterations on one milestone without a
 //                pass, OR more than HARNESS_SHARE of the cards of the last
 //                SHARE_WINDOW iterations were harness cards
@@ -85,8 +86,10 @@ function isHarnessPath(file) {
 }
 
 /**
- * A harness card: its files (the landed ones when known) are all harness
- * code, or its text / tags mark it as harness work.
+ * A harness card. Its files (the landed ones when known, else the predicted
+ * ones) decide when there are any: harness work only when every one is
+ * harness code. Gameplay cards name the playtest driver as the tool that
+ * checks them, so text and tags are read only for a card without files.
  * @param {{text?:string, details?:string, tags?:string[], files?:string[]}|null} card
  * @param {string[]|null} [landed] what the merged packages of this card changed
  * @returns {boolean}
@@ -94,7 +97,7 @@ function isHarnessPath(file) {
 function isHarnessCard(card, landed = null) {
   if (!isObj(card)) return false;
   const files = strings(landed).length ? strings(landed) : strings(card.files);
-  if (files.length && files.every(isHarnessPath)) return true;
+  if (files.length) return files.every(isHarnessPath);
   if (strings(card.tags).some((t) => HARNESS_TAGS.has(t.toLowerCase()))) return true;
   return HARNESS_TEXT_RE.test(`${oneLine(card.text, 1000)}\n${oneLine(card.details, 2000)}`);
 }

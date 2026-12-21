@@ -99,6 +99,7 @@ function publicStatus(raw, isKnownProject) {
     waitUntil: time(raw.waitUntil),
     waitReason: text(raw.waitReason),
     stepFailures: stepFailuresOf(raw),
+    toolDown: toolDownOf(raw),
     freeUntil: time(raw.freeUntil),
     // On the Antigravity CLI until then (agyFallback).
     agyUntil: time(raw.agyUntil),
@@ -138,6 +139,21 @@ function stepFailuresOf(raw) {
   if (!isObj(f) || !Number.isInteger(f.count) || f.count < 1) return null;
   const max = Number.isInteger(raw.maxStepFailures) && raw.maxStepFailures >= f.count ? raw.maxStepFailures : DEFAULT_MAX_STEP_FAILURES;
   return { count: Math.min(f.count, max), max };
+}
+
+/** A tool name the panel may show: an adapter or kit tool id, never free text. */
+const TOOL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+
+/**
+ * The tool-down pauses of the run for the panel's pause line: the count, its
+ * max and the tool, or null when there were none or main sends no max.
+ */
+function toolDownOf(raw) {
+  const count = raw.toolDownPauses;
+  const max = raw.maxToolDownPauses;
+  if (!Number.isInteger(count) || count < 1 || !Number.isInteger(max) || max < 1) return null;
+  const tool = typeof raw.toolDownTool === 'string' && TOOL_NAME_RE.test(raw.toolDownTool) ? raw.toolDownTool : 'app';
+  return { count: Math.min(count, max), max, tool };
 }
 
 /** A pushed event, or null when its type is unknown. */

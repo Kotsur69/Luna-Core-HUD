@@ -60,6 +60,8 @@ const MAX_ASSET_ENTRIES = 500;
 const TOOL_DOWN_REASON = 'toolDown';
 // 6 x 30 min: a tool still down after three hours is a setup problem, not a blip.
 const MAX_TOOL_DOWN_PAUSES = 6;
+/** A tool name the panel may show: an adapter or kit tool id, never free text. */
+const TOOL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
 const DONE_PHASE = 'done';
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -93,6 +95,8 @@ function cleanGuardFields(raw) {
     spend: normalizeSpend(r.spend),
     spendCapped: [...new Set((Array.isArray(r.spendCapped) ? r.spendCapped : []).filter((t) => PAID_TOOLS.includes(t)))],
     toolDownPauses: Number.isInteger(r.toolDownPauses) && r.toolDownPauses > 0 ? Math.min(r.toolDownPauses, MAX_TOOL_DOWN_PAUSES) : 0,
+    // The tool of the latest pause, for the panel's "unity not ready" line.
+    toolDownTool: typeof r.toolDownTool === 'string' && TOOL_NAME_RE.test(r.toolDownTool) ? r.toolDownTool : null,
     assets: (Array.isArray(r.assets) ? r.assets : []).map(cleanAssetEntry).filter(Boolean).slice(-MAX_ASSET_ENTRIES),
     judgeVerdicts: cleanJudgeVerdicts(r.judgeVerdicts),
   };
@@ -232,7 +236,7 @@ function createToolGuard(ctx) {
       ctx.logEvent(`${role}: ${still} after ${pauses} pauses - no more waiting, the usual failure path takes over`);
       return false;
     }
-    ctx.update({ toolDownPauses: pauses + 1 });
+    ctx.update({ toolDownPauses: pauses + 1, toolDownTool: TOOL_NAME_RE.test(down.tool) ? down.tool : null });
     const minutes = Math.round(TOOL_DOWN_WAIT_MS / 60000);
     ctx.logEvent(`${role}: ${what} - the run pauses ${minutes} min instead of retrying (${pauses + 1} of ${MAX_TOOL_DOWN_PAUSES})`);
     for (const fn of hooks) {

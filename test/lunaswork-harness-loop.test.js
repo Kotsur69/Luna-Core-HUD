@@ -171,6 +171,32 @@ test('isHarnessCard: text and tags mark harness work; gameplay text does not', (
   assert.equal(loop.isHarnessCard(null), false);
 });
 
+// Seen live (run lwmxrqylmh): gameplay cards whose details name the playtest
+// driver only as the tool that checks them were counted as harness work, so
+// "10 of the last 10 cards" asked Mati about a loop that was building the game.
+test('isHarnessCard: known files decide; a gameplay card that mentions the driver is gameplay', () => {
+  const room = {
+    text: "Slice_Combat3 room: build it, chain Combat2's exit to it and add LoadRoom index 2",
+    details: 'Add Room(2, "Combat3", "Slice_Combat3") to PlaytestDriverSteps.Rooms and drive it with send_input.',
+    tags: ['run:lwmxrqylmh', 'kind:missing', 'epic:playtest-driver'],
+    files: ['Assets/BladeBullet/Scripts/Editor/SliceBuilder.cs', 'Assets/BladeBullet/Slice/Slice_Combat3.unity'],
+  };
+  assert.equal(loop.isHarnessCard(room), false);
+  const menu = {
+    text: 'Main Menu opens with Settings selected instead of Play',
+    details: "The first pointer state comes from the PlaytestDriver's virtual mouse at the centre.",
+    files: ['Assets/BladeBullet/Scripts/MenuUi.cs'],
+  };
+  // Landed gameplay files win over harness words in the text.
+  assert.equal(loop.isHarnessCard(menu, ['Assets/BladeBullet/Scripts/MenuUi.cs', 'Assets/BladeBullet/Scripts/Editor/Tests/MainMenuTests.cs']), false);
+  // An explicit harness tag does not outweigh gameplay files either.
+  assert.equal(loop.isHarnessCard({ ...menu, tags: ['harness'] }), false);
+  // Harness files with gameplay-sounding text are still harness work.
+  assert.equal(loop.isHarnessCard({ text: 'Mouse clicks', files: ['Assets/BladeBullet/Scripts/Dev/PlaytestDriver.cs'] }), true);
+  const tally = loop.harnessTally([{ at: 1, ...room }, { at: 2, ...menu }], { packages: [{ cards: [1, 2], touched: room.files }] });
+  assert.deepEqual(tally, { cards: 2, harness: 0 });
+});
+
 test('harnessTally: landed files win over the predicted ones', () => {
   const cards = [
     { at: 1, text: 'Enemy AI', files: ['Assets/Scripts/Enemy.cs'] },
