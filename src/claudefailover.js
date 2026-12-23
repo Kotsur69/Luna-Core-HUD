@@ -13,12 +13,25 @@
 
 /** One tab moves accounts at most this often (a loop guard). */
 const TAB_FAILOVER_MIN_GAP_MS = 60 * 1000;
+/** A resume that did not start is typed this many times in all, then Mati is asked. */
+const MAX_RESUME_ATTEMPTS = 2;
 
 /** The terminal line shown when a tab continues on another account. */
 function accountSwitchNotice(from, to, lang) {
   const text = lang === 'pl'
     ? `[LunaCore] Limit na koncie ${from}. Kontynuuje na koncie ${to}.`
     : `[LunaCore] Usage limit on ${from}. Continuing on ${to}.`;
+  return `\x1b[2;33m${text}\x1b[0m\r\n`;
+}
+
+/** The terminal line shown when the moved conversation did not start: again, or given up. */
+function resumeFailedNotice(conversationId, retry, lang) {
+  const pl = lang === 'pl';
+  const text = retry
+    ? (pl ? '[LunaCore] Rozmowa nie wznowila sie. Probuje jeszcze raz.' : '[LunaCore] The conversation did not resume. Trying once more.')
+    : (pl
+      ? `[LunaCore] Rozmowa nie wznowila sie. Wznow ja recznie: claude --resume ${conversationId}`
+      : `[LunaCore] The conversation did not resume. Reopen it by hand: claude --resume ${conversationId}`);
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
@@ -40,12 +53,17 @@ function liveConversationId(session) {
  *   withAccountResume: (command:string, uuid:string, task?:object|null) => string|null,
  *   restartSession: (session:object) => void,
  *   hasTranscript?: (session:object, conversationId:string) => boolean,
+ *   resumeOutcome?: (session:object, conversationId:string) => Promise<string>,
+ *   onResumeFailed?: (session:object) => void,
  *   send: (channel:string, payload:object) => void,
  *   isCurrent?: (session:object) => boolean,
  *   lang?: () => string|undefined,
  *   now?: () => number,
  *   defer?: (fn:() => void) => void,
  * }} deps
+ *   resumeOutcome: whether the resumed CLI started (src/claudeResumeCheck.js);
+ *     only 'failed' is acted on
+ *   onResumeFailed: it did not, twice - the tab sits on a bare shell
  */
 function createTabFailover(deps) {
   const now = deps.now || Date.now;
@@ -66,6 +84,31 @@ function createTabFailover(deps) {
     if (hasTranscript(session, conversationId)) return true;
     console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} is not on disk - not moved to another account`);
     return false;
+  }
+
+  /**
+   * Restarts the tab on `conversationId`, says so, and checks that the CLI
+   * came up: one more try when it did not, then Mati is asked.
+   */
+  function reopen(session, conversationId, notice, attempt = 1) {
+    session.resumeId = conversationId;
+    deps.restartSession(session);
+    sendNotice(session, notice);
+    if (!deps.resumeOutcome) return;
+    deps.resumeOutcome(session, conversationId).then((outcome) => {
+      if (outcome !== 'failed') return;
+      const retry = attempt < MAX_RESUME_ATTEMPTS;
+      console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} did not resume (attempt ${attempt} of ${MAX_RESUME_ATTEMPTS})`);
+      const text = resumeFailedNotice(conversationId, retry, lang());
+      if (retry) {
+        reopen(session, conversationId, text, attempt + 1);
+        return;
+      }
+      sendNotice(session, text);
+      if (deps.onResumeFailed) deps.onResumeFailed(session);
+    }).catch((err) => {
+      console.warn(`[accounts] tab ${session.id}: resume check failed (${(err && err.message) || err})`);
+    });
   }
 
   /**
@@ -99,8 +142,7 @@ function createTabFailover(deps) {
     // restart stops.
     defer(() => {
       if (!isCurrent(session)) return;
-      deps.restartSession(session);
-      deps.send('pty:data', { sessionId: session.id, data: notice });
+      reopen(session, conversationId, notice);
     });
     return true;
   }
@@ -136,8 +178,7 @@ function createTabFailover(deps) {
     // Deferred for the same reason as failoverTab's restart.
     defer(() => {
       if (!isCurrent(session)) return;
-      deps.restartSession(session);
-      sendNotice(session, text);
+      reopen(session, conversationId, text);
     });
     return true;
   }
@@ -171,4 +212,4 @@ function authNotice(from, to, lang) {
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
-module.exports = { createTabFailover, accountSwitchNotice, authNotice, TAB_FAILOVER_MIN_GAP_MS };
+module.exports = { createTabFailover, accountSwitchNotice, authNotice, resumeFailedNotice, TAB_FAILOVER_MIN_GAP_MS };

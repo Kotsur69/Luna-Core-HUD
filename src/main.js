@@ -48,7 +48,7 @@ const { sessionTranscriptPath } = require('./observerPaths');
 // touches and an ESTIMATED context fill (agy logs no token counts).
 const { transcriptKindFor, conversationIdFromCommand } = require('./agytranscript');
 const { AgyTranscriptWatcher, AGY_APP_DATA_DIR } = require('./agywatcher');
-const { snapshotSessionProcs } = require('./sessionProcs');
+const { snapshotSessionProcs, hasChildProcess } = require('./sessionProcs');
 const { SessionProcsHub, registerSessionProcsIpc } = require('./sessionProcsIpc');
 // Session -> Markdown export: pure transcript renderer. The disk read + save
 // dialog live here in main; the parsing is all in the module (unit-tested).
@@ -127,6 +127,7 @@ const { createReserveEnforcer } = require('./reserveenforce');
 const { accountReserveUntil } = require('./lunasworkReserveGate');
 const { claudePath } = require('./hostchat');
 const { createTabFailover } = require('./claudefailover');
+const { createResumeCheck } = require('./claudeResumeCheck');
 // Project switcher: session working directories (cwd) from config/projects.json.
 const { loadProjects, getProject, addProject, removeProject, resolveProjectDir, resolveStoredPath } = require('./projects');
 const {
@@ -487,6 +488,9 @@ const accountUsage = createAccountUsage({
     if (usageWatcher) usageWatcher.refresh();
   },
 });
+/** The transcript of one of the tab's conversations. safeCwd: the folder its CLI really runs in. */
+const claudeTranscriptOf = (session, id) => sessionTranscriptPath(safeCwd(session.cwd), id);
+const isLiveTab = (session) => sessions.get(session.id) === session;
 // A tab on a usage limit moves to the next free account (src/claudefailover.js).
 // Every dep is read lazily: profiles, sessions and restartSession are set up
 // further down, before any tab can hit a limit.
@@ -495,13 +499,28 @@ const { failoverTab, authFailoverTab } = createTabFailover({
   getProfile: (profileId) => getProfile(profiles, profileId),
   withAccountResume,
   restartSession: (session) => restartSession(session),
-  // safeCwd: the folder the tab's CLI really runs in, which names the transcript folder.
   hasTranscript: (session, id) => {
-    const file = sessionTranscriptPath(safeCwd(session.cwd), id);
+    const file = claudeTranscriptOf(session, id);
     return Boolean(file) && fs.existsSync(file);
   },
+  // A resume that did not start leaves a bare shell that looks alive.
+  resumeOutcome: createResumeCheck({
+    isCurrent: isLiveTab,
+    cliRunning: (session) => hasChildProcess(session.proc.pid),
+    lastWriteAt: (session, id) => {
+      const stat = fs.statSync(claudeTranscriptOf(session, id), { throwIfNoEntry: false });
+      return stat ? stat.mtimeMs : 0;
+    },
+    log: (line) => console.warn(line),
+  }),
+  // The "needs you" light (cleared by the next key typed there) and voice line.
+  onResumeFailed: (session) => {
+    statusBoard.approval(session.id);
+    const cue = soundManager && readUiPrefs().voiceEnabled !== false ? resolveSoundFile('voice.needYou') : null;
+    if (cue) soundManager.play(cue.path);
+  },
   send: (channel, payload) => send(channel, payload),
-  isCurrent: (session) => sessions.get(session.id) === session,
+  isCurrent: isLiveTab,
   lang: () => readUiPrefs().lang,
 });
 

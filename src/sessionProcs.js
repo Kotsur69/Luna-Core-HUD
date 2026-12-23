@@ -147,6 +147,21 @@ async function snapshotSessionProcs(roots, { runner = execRunner, platform, scan
   ]));
 }
 
+/**
+ * Whether anything runs below process `pid` (a tab's shell). Reads the process
+ * list only, no ports.
+ * @param {number} pid
+ * @param {{runner?: (cmd: string, args: string[]) => Promise<string>, platform?: string}} [deps]
+ * @returns {Promise<boolean>}
+ * @throws {Error} when the list cannot be read or does not hold `pid`: an
+ *   empty or partial list must not read as "nothing is running"
+ */
+async function hasChildProcess(pid, { runner = execRunner, platform } = {}) {
+  const rows = await listProcesses(runner, resolvePlatform(platform));
+  if (!rows.some((row) => row.pid === pid)) throw new Error(`process ${pid} is not in the process list`);
+  return rows.some((row) => row.ppid === pid && row.pid !== pid);
+}
+
 module.exports = {
   MAX_PROCS_PER_SESSION,
   WINDOWS_COMMAND,
@@ -156,4 +171,5 @@ module.exports = {
   descendantsOf,
   portsByPid,
   snapshotSessionProcs,
+  hasChildProcess,
 };
