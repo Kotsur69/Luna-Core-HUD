@@ -900,13 +900,27 @@ function hasCompletedTurn(text) {
   return hasTurnEnd(text);
 }
 
+/** The whole text of the entry the CLI writes when Esc stops a turn. */
+const INTERRUPT_TEXT = /^\[Request interrupted by user[^\]]*\]$/;
+/**
+ * A built-in slash command (/usage, /effort ...) and its output: the CLI answers
+ * it itself, no turn runs. A skill command starts with <command-message> and is
+ * followed by its prompt, so it stays a turn start.
+ */
+const BUILT_IN_COMMAND = /^<(?:command-name|local-command-[a-z]+)>/;
+
+/** Text of a `user` entry that the CLI wrote and that starts no turn. */
+const startsNoTurn = (text) => typeof text === 'string'
+  && (INTERRUPT_TEXT.test(text.trim()) || BUILT_IN_COMMAND.test(text.trim()));
+
 /**
  * True if this fragment contains a genuine user-authored prompt - a
  * `role: 'user'` message whose content is NOT purely `tool_result` blocks.
  * Claude Code also writes a `role: 'user'` entry to re-inject a finished
  * tool's output (see `resLine()` in test/observer.test.js) - that is the CLI
  * talking to itself, not Mati, so it must not reset the turn-start clock the
- * long-task announcement (§11.1) times against.
+ * long-task announcement (§11.1) times against. Nor do the entry an Esc leaves
+ * behind and a built-in command start a turn (startsNoTurn).
  * @param {string} text fragment of the JSONL file (whole lines)
  * @returns {boolean}
  */
@@ -919,8 +933,8 @@ function hasUserPromptStart(text) {
       const message = obj && obj.message;
       if (!message || message.role !== 'user') continue;
       const content = message.content;
-      if (typeof content === 'string' && content.trim()) return true;
-      if (Array.isArray(content) && content.some((p) => p && p.type && p.type !== 'tool_result')) {
+      if (typeof content === 'string' && content.trim() && !startsNoTurn(content)) return true;
+      if (Array.isArray(content) && content.some((p) => p && p.type && p.type !== 'tool_result' && !startsNoTurn(p.text))) {
         return true;
       }
     } catch {

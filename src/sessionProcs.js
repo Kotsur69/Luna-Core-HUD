@@ -162,6 +162,24 @@ async function hasChildProcess(pid, { runner = execRunner, platform } = {}) {
   return rows.some((row) => row.ppid === pid && row.pid !== pid);
 }
 
+/** Claude Code's own process: the native binary, or node running the npm package. */
+const isClaudeProcess = (row) => /^claude(\.exe)?$/i.test(String(row.name || '').split(/[\\/]/).pop())
+  || /[\\/]claude-code[\\/]/i.test(row.cmd || '');
+
+/**
+ * Whether Claude Code runs below process `pid` (a tab's shell). Unlike
+ * hasChildProcess, a dev server started there after /exit does not count.
+ * @param {number} pid
+ * @param {{runner?: (cmd: string, args: string[]) => Promise<string>, platform?: string}} [deps]
+ * @returns {Promise<boolean>}
+ * @throws {Error} as hasChildProcess
+ */
+async function runsClaude(pid, { runner = execRunner, platform } = {}) {
+  const rows = await listProcesses(runner, resolvePlatform(platform));
+  if (!rows.some((row) => row.pid === pid)) throw new Error(`process ${pid} is not in the process list`);
+  return descendantsOf(rows, pid).some(isClaudeProcess);
+}
+
 module.exports = {
   MAX_PROCS_PER_SESSION,
   WINDOWS_COMMAND,
@@ -172,4 +190,5 @@ module.exports = {
   portsByPid,
   snapshotSessionProcs,
   hasChildProcess,
+  runsClaude,
 };

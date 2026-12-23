@@ -48,7 +48,7 @@ const { sessionTranscriptPath } = require('./observerPaths');
 // touches and an ESTIMATED context fill (agy logs no token counts).
 const { transcriptKindFor, conversationIdFromCommand } = require('./agytranscript');
 const { AgyTranscriptWatcher, AGY_APP_DATA_DIR } = require('./agywatcher');
-const { snapshotSessionProcs, hasChildProcess } = require('./sessionProcs');
+const { snapshotSessionProcs, hasChildProcess, runsClaude } = require('./sessionProcs');
 const { SessionProcsHub, registerSessionProcsIpc } = require('./sessionProcsIpc');
 // Session -> Markdown export: pure transcript renderer. The disk read + save
 // dialog live here in main; the parsing is all in the module (unit-tested).
@@ -124,9 +124,10 @@ const { createAccountUsage } = require('./claudeaccountusage');
 const { reserveLimits } = require('./accountreserve');
 const { createAccountWake } = require('./accountWake');
 const { createReserveEnforcer } = require('./reserveenforce');
+const { createTabLimitWait } = require('./tabLimitWait');
 const { accountReserveUntil } = require('./lunasworkReserveGate');
 const { claudePath } = require('./hostchat');
-const { createTabFailover } = require('./claudefailover');
+const { createTabFailover, liveConversationId } = require('./claudefailover');
 const { createResumeCheck } = require('./claudeResumeCheck');
 // Project switcher: session working directories (cwd) from config/projects.json.
 const { loadProjects, getProject, addProject, removeProject, resolveProjectDir, resolveStoredPath } = require('./projects');
@@ -494,7 +495,7 @@ const isLiveTab = (session) => sessions.get(session.id) === session;
 // A tab on a usage limit moves to the next free account (src/claudefailover.js).
 // Every dep is read lazily: profiles, sessions and restartSession are set up
 // further down, before any tab can hit a limit.
-const { failoverTab, authFailoverTab } = createTabFailover({
+const { failoverTab, authFailoverTab, continueTab } = createTabFailover({
   accounts: claudeAccounts,
   getProfile: (profileId) => getProfile(profiles, profileId),
   withAccountResume,
@@ -524,12 +525,39 @@ const { failoverTab, authFailoverTab } = createTabFailover({
   lang: () => readUiPrefs().lang,
 });
 
-/** The terminal line shown when a reserve cap stops a turn and no account is free. */
-function reserveStopNotice(at, lang) {
+// A plain tab stopped with every account out goes on by itself at the first
+// reset (src/tabLimitWait.js). God Mode workers are continued by their run.
+const tabLimitWait = createTabLimitWait({
+  freeAccount: () => claudeAccounts.freeAccount(),
+  conversationOf: liveConversationId,
+  isCurrent: isLiveTab,
+  isWorking: (session) => (statusBoard.current(session.id) || {}).state === 'working',
+  claudeOpen: (session) => runsClaude(session.proc.pid),
+  hasOwner: (session) => Boolean(session.launchTask) || orchestraRuns.ownsSession(session.id),
+  continueTab,
+  log: (line) => console.info(line),
+});
+
+/**
+ * A turn started or finished: the tab goes on without us (Mati, or Claude Code
+ * at its reset). Not while the reserve still holds the account - that turn is
+ * stopped too, and the tab goes on waiting.
+ */
+function endLimitWait(session) {
+  if (!reserveEnforcer.heldUntil(session)) tabLimitWait.release(session.id);
+}
+
+/**
+ * The terminal line shown when a reserve cap stops a turn and no account is
+ * free. `held`: the tab itself is continued at the first reset (tabLimitWait).
+ */
+function reserveStopNotice(at, held, lang) {
   const when = Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '?';
-  const text = lang === 'pl'
+  const stopped = lang === 'pl'
     ? `[LunaCore] Rezerwa konta osiagnieta i zadne inne konto nie jest wolne - zatrzymano do resetu o ${when}.`
     : `[LunaCore] Account reserve reached and no other account is free - stopped until the reset at ${when}.`;
+  const goesOn = lang === 'pl' ? ' Ruszy samo, takze gdy inne konto zwolni sie wczesniej.' : ' Continues by itself, sooner if another account frees up.';
+  const text = held ? stopped + goesOn : stopped;
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
@@ -554,17 +582,18 @@ function handleAccountLimit(session, at, { reserve = false } = {}) {
   // A God Mode v2 worker: with every Claude account out, every run waits for
   // the earliest reset (resume pastes "continue"); otherwise only its own run.
   orchestraRuns.onUsageLimit(session.id, at, { onAccount: !session.ownBackend });
-  if (reserve) stopReservedTurn(session, at);
+  // Any other tab waits for the first account to reset and goes on there.
+  const held = tabLimitWait.hold(session, at);
+  if (reserve) stopReservedTurn(session, at, held);
 }
 
 /**
  * Stops a turn the CLI would keep running past a reserve cap: Esc, like the
  * God Mode kill. Last, so a failed write cannot skip the limit state above.
- * The Esc's own "[Request interrupted]" entry is dropped as a turn start
- * (reserveEnforcer.takeEscEcho) - otherwise it would stop the tab twice.
+ * noteEscStop keeps a second Esc away: two of them open the Rewind panel.
  */
-function stopReservedTurn(session, at) {
-  send('pty:data', { sessionId: session.id, data: reserveStopNotice(at, readUiPrefs().lang) });
+function stopReservedTurn(session, at, held) {
+  send('pty:data', { sessionId: session.id, data: reserveStopNotice(at, held, readUiPrefs().lang) });
   if (!session.proc) return;
   try {
     reserveEnforcer.noteEscStop(session.id);
@@ -2404,17 +2433,16 @@ function spawnInto(session, profile, launch = null) {
       // turn that only thinks or answers in plain text before dying again still
       // counts as recovery even though it calls no tool.
       onTurnStart: ({ at } = {}) => {
-        // The interrupt entry of a reserve stop's Esc is not a new turn: the
-        // tab stays in its limit state, God Mode never reads it as recovery.
-        if (reserveEnforcer.takeEscEcho(session.id)) return;
         send('godmode:signal', { sessionId: session.id, type: 'turnStarted', at });
         statusBoard.turnStart(session.id);
+        endLimitWait(session);
         // A turn that starts on an account at its reserve is stopped at once.
         reserveEnforcer.onTurnStart(session);
       },
       onTurnEnd: (turn) => {
         checkTurnEnd(turn);
         statusBoard.turnEnd(session.id, isViewed(session.id));
+        endLimitWait(session);
         send('metrics:turnend', { sessionId: session.id, turn });
         // God Mode v2 worker: LUNA_DONE / LUNA_BLOCKED / nudge (slice 4).
         orchestraRuns.onTurnEnd(session.id, turn.text);
