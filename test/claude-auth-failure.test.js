@@ -146,7 +146,7 @@ test('clearAuthFailed(id, since): a newer 401 that landed during the re-check st
   assert.deepEqual(store.authFailedAccounts(), []);
 });
 
-function makeFailover(store, clock) {
+function makeFailover(store, clock, hasTranscript) {
   const launches = [];
   const sent = [];
   const sessions = new Map();
@@ -160,6 +160,7 @@ function makeFailover(store, clock) {
     getProfile: () => ({ command: 'claude', args: [] }),
     withAccountResume,
     restartSession: launch,
+    hasTranscript,
     send: (channel, payload) => sent.push({ channel, payload }),
     isCurrent: (s) => sessions.get(s.id) === s,
     now: () => clock.now,
@@ -216,4 +217,31 @@ test('authFailoverTab: a tab on the default login only gets a notice (no restart
 
 test('authNotice: Polish text has no diacritics', () => {
   assert.doesNotMatch(authNotice('A', 'B', 'pl') + authNotice(null, null, 'pl'), /[ąćęłńóśźż]/i);
+});
+
+test('authFailoverTab: after /resume or /clear the tab continues the conversation it is on', (t) => {
+  const { store, clock, cleanup } = makeStore();
+  t.after(cleanup);
+  store.add('A', fakeToken('a'));
+  store.add('B', fakeToken('b'));
+  const h = makeFailover(store, clock);
+  const tab = h.openTab();
+  const live = '323e4567-e89b-12d3-a456-426614174000';
+  tab.watcher = { sessionUuid: live };
+
+  assert.equal(h.authFailoverTab(tab), true);
+  assert.equal(tab.resumeId, live);
+});
+
+test('authFailoverTab: a conversation that is not on disk is not restarted', (t) => {
+  const { store, clock, cleanup } = makeStore();
+  t.after(cleanup);
+  store.add('A', fakeToken('a'));
+  store.add('B', fakeToken('b'));
+  const h = makeFailover(store, clock, () => false);
+  const tab = h.openTab();
+
+  assert.equal(h.authFailoverTab(tab), false);
+  assert.equal(h.launches.length, 1, 'only the first launch');
+  assert.equal(h.sent.length, 1, 'the 401 notice is still shown');
 });

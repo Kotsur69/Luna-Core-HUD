@@ -43,6 +43,7 @@ const {
   isLongTurn,
   encodeProjectDir,
 } = require('./observer');
+const { sessionTranscriptPath } = require('./observerPaths');
 // The same for an Antigravity (agy) tab, from agy's own transcript: files it
 // touches and an ESTIMATED context fill (agy logs no token counts).
 const { transcriptKindFor, conversationIdFromCommand } = require('./agytranscript');
@@ -494,6 +495,11 @@ const { failoverTab, authFailoverTab } = createTabFailover({
   getProfile: (profileId) => getProfile(profiles, profileId),
   withAccountResume,
   restartSession: (session) => restartSession(session),
+  // safeCwd: the folder the tab's CLI really runs in, which names the transcript folder.
+  hasTranscript: (session, id) => {
+    const file = sessionTranscriptPath(safeCwd(session.cwd), id);
+    return Boolean(file) && fs.existsSync(file);
+  },
   send: (channel, payload) => send(channel, payload),
   isCurrent: (session) => sessions.get(session.id) === session,
   lang: () => readUiPrefs().lang,

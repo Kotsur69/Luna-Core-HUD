@@ -23,11 +23,23 @@ function accountSwitchNotice(from, to, lang) {
 }
 
 /**
+ * The conversation a tab is on right now. The watcher's id follows /clear and
+ * /resume typed in the tab; transcriptId is only the id the tab was launched
+ * with, and that conversation may never have been written to disk.
+ * @param {{watcher?: {sessionUuid?: string|null}|null, transcriptId?: string|null}} session
+ * @returns {string|null}
+ */
+function liveConversationId(session) {
+  return (session.watcher && session.watcher.sessionUuid) || session.transcriptId || null;
+}
+
+/**
  * @param {{
  *   accounts: {markLimited:Function, freeAccount:Function},
  *   getProfile: (profileId:string) => ({command?:string, args?:string[]}|null|undefined),
  *   withAccountResume: (command:string, uuid:string, task?:object|null) => string|null,
  *   restartSession: (session:object) => void,
+ *   hasTranscript?: (session:object, conversationId:string) => boolean,
  *   send: (channel:string, payload:object) => void,
  *   isCurrent?: (session:object) => boolean,
  *   lang?: () => string|undefined,
@@ -40,6 +52,21 @@ function createTabFailover(deps) {
   const lang = deps.lang || (() => 'en');
   const isCurrent = deps.isCurrent || (() => true);
   const defer = deps.defer || setImmediate;
+  const hasTranscript = deps.hasTranscript || (() => true);
+
+  /**
+   * True when `conversationId` can be reopened: the profile's command takes a
+   * --resume and the conversation is on disk. Checked before the restart, which
+   * kills the running CLI: a resume that cannot start leaves a dead tab.
+   */
+  function canResume(session, conversationId) {
+    const profile = deps.getProfile(session.profileId);
+    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
+    if (!deps.withAccountResume(base, conversationId, session.launchTask || null)) return false;
+    if (hasTranscript(session, conversationId)) return true;
+    console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} is not on disk - not moved to another account`);
+    return false;
+  }
 
   /**
    * Account failover for one tab. Marks the tab's account as cooling down and,
@@ -52,22 +79,21 @@ function createTabFailover(deps) {
    * @returns {boolean}
    */
   function failoverTab(session, resetsAt) {
-    if (session.readOnly || session.ownBackend || !session.transcriptId) return false;
+    const conversationId = liveConversationId(session);
+    if (session.readOnly || session.ownBackend || !conversationId) return false;
     const t = now();
     // The same account failing twice in a row this fast means the switch did not
     // help (e.g. a resume that cannot start) - stop and wait instead of looping.
     const sameAccount = session.lastFailoverFrom === (session.accountId || null);
     if (sameAccount && session.lastFailoverAt && t - session.lastFailoverAt < TAB_FAILOVER_MIN_GAP_MS) return false;
-    const profile = deps.getProfile(session.profileId);
-    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
-    if (!deps.withAccountResume(base, session.transcriptId, session.launchTask || null)) return false;
+    if (!canResume(session, conversationId)) return false;
     const res = session.accountId
       ? deps.accounts.markLimited(session.accountId, resetsAt)
       : { from: { label: 'default login' }, switchTo: deps.accounts.freeAccount() };
     if (!res.switchTo) return false;
     session.lastFailoverAt = t;
     session.lastFailoverFrom = session.accountId || null;
-    session.resumeId = session.transcriptId;
+    session.resumeId = conversationId;
     const notice = accountSwitchNotice(res.from.label, res.switchTo.label, lang());
     // Deferred: this runs inside the transcript watcher's read, which the
     // restart stops.
@@ -89,7 +115,8 @@ function createTabFailover(deps) {
    * @returns {boolean} the tab was restarted
    */
   function authFailoverTab(session) {
-    if (session.readOnly || session.ownBackend || !session.transcriptId) return false;
+    const conversationId = liveConversationId(session);
+    if (session.readOnly || session.ownBackend || !conversationId) return false;
     const from = session.accountId || null;
     if (!from) {
       sendNotice(session, authNotice(null, null, lang()));
@@ -97,16 +124,14 @@ function createTabFailover(deps) {
     }
     const t = now();
     const repeat = session.lastAuthFailFrom === from && t - (session.lastAuthFailAt || 0) < TAB_FAILOVER_MIN_GAP_MS;
-    const profile = deps.getProfile(session.profileId);
-    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
     const res = deps.accounts.markAuthFailed(from);
-    if (repeat || !res.from || !deps.withAccountResume(base, session.transcriptId, session.launchTask || null)) {
+    if (repeat || !res.from || !canResume(session, conversationId)) {
       sendNotice(session, authNotice(res.from && res.from.label, null, lang()));
       return false;
     }
     session.lastAuthFailAt = t;
     session.lastAuthFailFrom = from;
-    session.resumeId = session.transcriptId;
+    session.resumeId = conversationId;
     const text = authNotice(res.from.label, res.next ? res.next.label : '', lang());
     // Deferred for the same reason as failoverTab's restart.
     defer(() => {
