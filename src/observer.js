@@ -22,6 +22,7 @@ const {
   claudeProjectsDir,
   claudeSessionsDir,
 } = require('./observerPaths');
+const { completeLines, READ_CHUNK_BYTES } = require('./transcriptRead');
 // Model knowledge: the real context window + a short label for the tile.
 const { contextLimitFor, modelLabel, DEFAULT_CONTEXT_LIMIT } = require('./models');
 // Price table for session cost estimation (B4). Reads only from config/, no network.
@@ -1104,6 +1105,10 @@ class TranscriptWatcher {
     this.totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     this.costOffset = 0;
     this.costFile = null;
+    this.readChunkBytes = opts.readChunkBytes || READ_CHUNK_BYTES;
+    // What the first pass found so far, null once it is through - see accumulate().
+    this.history = null;
+    this.lastReadError = null;
   }
 
   /**
@@ -1123,11 +1128,11 @@ class TranscriptWatcher {
       this.openTools.clear();
       this.openMcp.clear();
       this.turnStartedAt = 0;
+      // The first pass over an existing file is HISTORY, not live activity: it
+      // would flash every tile the session ever used. Tokens still count (the
+      // spend is real); tiles do not. Set until that pass is through.
+      this.history = { limit: null, authFailed: false };
     }
-    // A first pass over an existing file is HISTORY, not live activity: it would
-    // flash every tile the session ever used. Tokens still count (the spend is
-    // real); tiles do not.
-    const firstPass = this.costOffset === 0;
     let fd;
     try {
       fd = fs.openSync(file, 'r');
@@ -1138,110 +1143,116 @@ class TranscriptWatcher {
         this.totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         this.byModel = new Map();
       }
-      const length = size - this.costOffset;
-      if (length <= 0) return;
-      const buf = Buffer.alloc(length);
-      fs.readSync(fd, buf, 0, length, this.costOffset);
-      const text = buf.toString('utf8');
-      const lastNewline = text.lastIndexOf('\n');
-      if (lastNewline < 0) return; // not even one complete line yet
-      const complete = text.slice(0, lastNewline);
-      this.costOffset += Buffer.byteLength(complete, 'utf8') + 1;
-      for (const [model, add] of sumUsageByModel(complete)) {
-        let bucket = this.byModel.get(model);
-        if (!bucket) {
-          bucket = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-          this.byModel.set(model, bucket);
-        }
-        for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
-          bucket[key] += add[key];
-          this.totals[key] += add[key];
-        }
+      for (const { text, end } of completeLines(fd, this.costOffset, size, { chunkBytes: this.readChunkBytes })) {
+        this.costOffset = end;
+        this.addUsage(text);
+        if (this.history) this.noteHistory(text);
+        else this.reportLive(text);
       }
-
-      if (this.onTools) {
-        const events = foldToolEvents(this.openTools, toolEventsFromLines(complete));
-        if (firstPass) {
-          // Everything in that first pass already happened; a tool left open by
-          // a killed session must not light a tile now. Fold it (so the map
-          // stays balanced) and then forget it - history is history.
-          this.openTools.clear();
-        } else if (events.length > 0) {
-          this.onTools(events);
-        }
+      if (this.history && this.costOffset > 0) {
+        const { limit, authFailed } = this.history;
+        this.history = null;
+        if (authFailed) this.onAuthFailure();
+        else if (limit) this.onUsageLimit(limit);
       }
-
-      if (this.onMcp) {
-        const mcpEvents = foldMcpEvents(this.openMcp, mcpEventsFromLines(complete));
-        if (firstPass) {
-          // Same reasoning as onTools' firstPass guard above: a resumed
-          // session's PAST calls must not replay as live flow/history now.
-          this.openMcp.clear();
-        } else if (mcpEvents.length > 0) {
-          this.onMcp(mcpEvents);
-        }
-      }
-
-      // §4.3/§11.1: guarded by !firstPass for the same reason as onTools above
-      // - a resumed session's PAST turns must not replay a stale start/end.
-      if (!firstPass) {
-        if (hasUserPromptStart(complete)) {
-          this.turnStartedAt = Date.now();
-          if (this.onTurnStart) this.onTurnStart({ at: this.turnStartedAt });
-        }
-        if (this.onTurnEnd && hasCompletedTurn(complete)) {
-          const startedAt = this.turnStartedAt;
-          // Consumed: the NEXT end without a fresh start in between has an
-          // unknown duration (isLongTurn() then correctly refuses to fire).
-          this.turnStartedAt = 0;
-          // `text` is the raw newly-appended fragment - §11.2's
-          // ttsExtract.extractSpokenText() reads it to speak the turn aloud.
-          // Passed through verbatim rather than parsed here: this watcher
-          // stays a dumb signal source, the same split hasTurnEnd()/
-          // isLongTurn() already use (detect here, decide at the call site).
-          this.onTurnEnd({ startedAt, endedAt: Date.now(), text: complete });
-        }
-        // Fired LAST on purpose. onTools/onTurnEnd above are what the renderer
-        // reads as "this session is alive", and a dying turn flushes both in
-        // this very fragment; announcing the drop after them means that stale
-        // liveness is consumed BEFORE recovery is armed, instead of cancelling
-        // it a moment later.
-        // `at` is the ERROR ENTRY's own timestamp, not read time: the renderer
-        // compares it against tool-event timestamps from this same fragment to
-        // decide whether the session moved after the drop. Date.now() is only
-        // the fallback for an entry with no parseable timestamp.
-        // A usage-limit wall is written as an API error too, but must not be
-        // treated as a drop - see usageLimitFrom().
-        const errored = hasApiError(complete);
-        // Not gated on `errored`: CLI 2.1.339+ writes the wall as a system
-        // notice with no API-error entry (see isLimitNoticeEntry()).
-        const limit = usageLimitFrom(complete);
-        if (limit && this.onUsageLimit) {
-          this.onUsageLimit(limit);
-        } else if (errored && authFailureFrom(complete)) {
-          // Even with no listener: a rejected token must never arm "continue".
-          if (this.onAuthFailure) this.onAuthFailure();
-        } else if (this.onApiError && errored) {
-          this.onApiError({ at: apiErrorAt(complete) ?? Date.now() });
-        }
-      } else if (this.onAuthFailure && this.startedAt > 0 && authFailureFrom(complete, this.startedAt)) {
-        // A token rejected on the very first turn (same reason as the limit below).
-        this.onAuthFailure();
-      } else if (this.onUsageLimit && this.startedAt > 0) {
-        // A limit on the very first turn: the CLI writes the brief and the
-        // limit banner within a second, so the watcher's first read of a
-        // fresh transcript already holds both and the history rule above
-        // would swallow the wall - the God Mode worker then sat idle on it.
-        // Only an entry written after this watcher started is live; a
-        // resumed conversation's old banner (an account move) is history.
-        const limit = usageLimitFrom(complete, Date.now(), this.startedAt);
-        if (limit) this.onUsageLimit(limit);
-      }
-    } catch {
-      /* file vanished / no access - the cost simply does not get updated */
+    } catch (err) {
+      this.logReadError(file, err);
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
+  }
+
+  /** Adds a fragment's token usage to the session totals, per model. */
+  addUsage(complete) {
+    for (const [model, add] of sumUsageByModel(complete)) {
+      let bucket = this.byModel.get(model);
+      if (!bucket) {
+        bucket = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        this.byModel.set(model, bucket);
+      }
+      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+        bucket[key] += add[key];
+        this.totals[key] += add[key];
+      }
+    }
+  }
+
+  /**
+   * A fragment of the first read: past turns, tools and MCP calls are not
+   * replayed (nor parsed - tool output is most of a long transcript). Only a
+   * rejected token or a limit on the very first turn counts: the CLI writes
+   * the brief and the limit banner within a second, so the first read of a
+   * fresh transcript already holds both - swallowed, the God Mode worker sat
+   * idle on it. Only an entry written after this watcher started is live; a
+   * resumed conversation's old banner (an account move) is history.
+   */
+  noteHistory(complete) {
+    if (!(this.startedAt > 0)) return;
+    if (this.onAuthFailure && authFailureFrom(complete, this.startedAt)) this.history.authFailed = true;
+    if (this.onUsageLimit) this.history.limit = usageLimitFrom(complete, Date.now(), this.startedAt) || this.history.limit;
+  }
+
+  /** A newly appended fragment: everything in it just happened. */
+  reportLive(complete) {
+    if (this.onTools) {
+      const events = foldToolEvents(this.openTools, toolEventsFromLines(complete));
+      if (events.length > 0) this.onTools(events);
+    }
+    if (this.onMcp) {
+      const mcpEvents = foldMcpEvents(this.openMcp, mcpEventsFromLines(complete));
+      if (mcpEvents.length > 0) this.onMcp(mcpEvents);
+    }
+    if (hasUserPromptStart(complete)) {
+      this.turnStartedAt = Date.now();
+      if (this.onTurnStart) this.onTurnStart({ at: this.turnStartedAt });
+    }
+    if (this.onTurnEnd && hasCompletedTurn(complete)) {
+      const startedAt = this.turnStartedAt;
+      // Consumed: the NEXT end without a fresh start in between has an
+      // unknown duration (isLongTurn() then correctly refuses to fire).
+      this.turnStartedAt = 0;
+      // `text` is the raw newly-appended fragment - §11.2's
+      // ttsExtract.extractSpokenText() reads it to speak the turn aloud.
+      // Passed through verbatim rather than parsed here: this watcher
+      // stays a dumb signal source, the same split hasTurnEnd()/
+      // isLongTurn() already use (detect here, decide at the call site).
+      this.onTurnEnd({ startedAt, endedAt: Date.now(), text: complete });
+    }
+    // Fired LAST on purpose. onTools/onTurnEnd above are what the renderer
+    // reads as "this session is alive", and a dying turn flushes both in
+    // this very fragment; announcing the drop after them means that stale
+    // liveness is consumed BEFORE recovery is armed, instead of cancelling
+    // it a moment later.
+    // `at` is the ERROR ENTRY's own timestamp, not read time: the renderer
+    // compares it against tool-event timestamps from this same fragment to
+    // decide whether the session moved after the drop. Date.now() is only
+    // the fallback for an entry with no parseable timestamp.
+    // A usage-limit wall is written as an API error too, but must not be
+    // treated as a drop - see usageLimitFrom().
+    const errored = hasApiError(complete);
+    // Not gated on `errored`: CLI 2.1.339+ writes the wall as a system
+    // notice with no API-error entry (see isLimitNoticeEntry()).
+    const limit = usageLimitFrom(complete);
+    if (limit && this.onUsageLimit) {
+      this.onUsageLimit(limit);
+    } else if (errored && authFailureFrom(complete)) {
+      // Even with no listener: a rejected token must never arm "continue".
+      if (this.onAuthFailure) this.onAuthFailure();
+    } else if (this.onApiError && errored) {
+      this.onApiError({ at: apiErrorAt(complete) ?? Date.now() });
+    }
+  }
+
+  /**
+   * Says once per reason that a transcript could not be read: without it the
+   * tab silently loses its limit, turn-end and cost signals.
+   */
+  logReadError(file, err) {
+    if (err && err.code === 'ENOENT') return; // vanished between the look and the read
+    const reason = (err && err.message) || String(err);
+    if (reason === this.lastReadError) return;
+    this.lastReadError = reason;
+    console.warn(`[observer] ${path.basename(file)}: read failed (${reason})`);
   }
 
   /**

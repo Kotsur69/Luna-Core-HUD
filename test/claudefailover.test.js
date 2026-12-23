@@ -45,7 +45,7 @@ const fakeStorage = () => ({
  * through the store's account layer, records the account and whether the tab
  * may fail over, and builds the resume command.
  */
-function makeHarness({ lang = 'en' } = {}) {
+function makeHarness({ lang = 'en', hasTranscript } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-failover-'));
   const file = path.join(dir, 'claude-accounts.local.json');
   const clock = { now: 1_000_000 };
@@ -79,6 +79,7 @@ function makeHarness({ lang = 'en' } = {}) {
     getProfile: (profileId) => PROFILES[profileId] || null,
     withAccountResume,
     restartSession: launch,
+    hasTranscript,
     send: (channel, payload) => sent.push({ channel, payload }),
     isCurrent: (session) => sessions.get(session.id) === session,
     lang: () => lang,
@@ -236,4 +237,42 @@ test('failoverTab: read-only, unpinned and non-resumable tabs stay put', (t) => 
   assert.equal(h.failoverTab(unpinned, null), false);
   assert.equal(h.failoverTab(unknownProfile, null), false);
   assert.equal(h.sent.length, 0);
+});
+
+// Mati typed /resume (or /clear) in the tab: the CLI is on another conversation
+// than the one LunaCore launched, and the launch id may never have reached the
+// disk. Resuming it ended the tab with "No conversation found with session ID"
+// and a night-long run stood still.
+test('failoverTab: after /resume or /clear the tab continues the conversation it is on, not the launch id', (t) => {
+  const h = makeHarness();
+  t.after(h.cleanup);
+  h.accounts.add('A', TOKEN_A);
+  const b = h.accounts.add('B', TOKEN_B).id;
+  const tab = h.openTab('s1', 'claude', UUID_1);
+  tab.watcher = { sessionUuid: UUID_2 };
+
+  assert.equal(h.failoverTab(tab, h.clock.now + 5000), true);
+
+  const relaunch = h.launches.at(-1);
+  assert.equal(relaunch.accountId, b);
+  assert.ok(relaunch.command.endsWith(`--resume ${UUID_2}`), relaunch.command);
+  assert.equal(tab.transcriptId, UUID_2);
+});
+
+test('failoverTab: a conversation that is not on disk leaves the running tab alone', (t) => {
+  const asked = [];
+  const h = makeHarness({ hasTranscript: (session, id) => { asked.push([session.id, id]); return false; } });
+  t.after(h.cleanup);
+  h.accounts.add('A', TOKEN_A);
+  h.accounts.add('B', TOKEN_B);
+  const tab = h.openTab('s1', 'claude', UUID_1);
+  tab.watcher = { sessionUuid: UUID_2 };
+  const launchesBefore = h.launches.length;
+
+  assert.equal(h.failoverTab(tab, h.clock.now + 5000), false);
+
+  assert.deepEqual(asked, [['s1', UUID_2]]);
+  assert.equal(h.launches.length, launchesBefore, 'the CLI is not killed for a resume that cannot start');
+  assert.equal(h.sent.length, 0);
+  assert.equal(tab.resumeId, null);
 });

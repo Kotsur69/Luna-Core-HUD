@@ -13,6 +13,8 @@
 
 /** One tab moves accounts at most this often (a loop guard). */
 const TAB_FAILOVER_MIN_GAP_MS = 60 * 1000;
+/** A resume that did not start is typed this many times in all, then Mati is asked. */
+const MAX_RESUME_ATTEMPTS = 2;
 
 /** The terminal line shown when a tab continues on another account. */
 function accountSwitchNotice(from, to, lang) {
@@ -22,24 +24,92 @@ function accountSwitchNotice(from, to, lang) {
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
+/** The terminal line shown when the moved conversation did not start: again, or given up. */
+function resumeFailedNotice(conversationId, retry, lang) {
+  const pl = lang === 'pl';
+  const text = retry
+    ? (pl ? '[LunaCore] Rozmowa nie wznowila sie. Probuje jeszcze raz.' : '[LunaCore] The conversation did not resume. Trying once more.')
+    : (pl
+      ? `[LunaCore] Rozmowa nie wznowila sie. Wznow ja recznie: claude --resume ${conversationId}`
+      : `[LunaCore] The conversation did not resume. Reopen it by hand: claude --resume ${conversationId}`);
+  return `\x1b[2;33m${text}\x1b[0m\r\n`;
+}
+
+/**
+ * The conversation a tab is on right now. The watcher's id follows /clear and
+ * /resume typed in the tab; transcriptId is only the id the tab was launched
+ * with, and that conversation may never have been written to disk.
+ * @param {{watcher?: {sessionUuid?: string|null}|null, transcriptId?: string|null}} session
+ * @returns {string|null}
+ */
+function liveConversationId(session) {
+  return (session.watcher && session.watcher.sessionUuid) || session.transcriptId || null;
+}
+
 /**
  * @param {{
  *   accounts: {markLimited:Function, freeAccount:Function},
  *   getProfile: (profileId:string) => ({command?:string, args?:string[]}|null|undefined),
  *   withAccountResume: (command:string, uuid:string, task?:object|null) => string|null,
  *   restartSession: (session:object) => void,
+ *   hasTranscript?: (session:object, conversationId:string) => boolean,
+ *   resumeOutcome?: (session:object, conversationId:string) => Promise<string>,
+ *   onResumeFailed?: (session:object) => void,
  *   send: (channel:string, payload:object) => void,
  *   isCurrent?: (session:object) => boolean,
  *   lang?: () => string|undefined,
  *   now?: () => number,
  *   defer?: (fn:() => void) => void,
  * }} deps
+ *   resumeOutcome: whether the resumed CLI started (src/claudeResumeCheck.js);
+ *     only 'failed' is acted on
+ *   onResumeFailed: it did not, twice - the tab sits on a bare shell
  */
 function createTabFailover(deps) {
   const now = deps.now || Date.now;
   const lang = deps.lang || (() => 'en');
   const isCurrent = deps.isCurrent || (() => true);
   const defer = deps.defer || setImmediate;
+  const hasTranscript = deps.hasTranscript || (() => true);
+
+  /**
+   * True when `conversationId` can be reopened: the profile's command takes a
+   * --resume and the conversation is on disk. Checked before the restart, which
+   * kills the running CLI: a resume that cannot start leaves a dead tab.
+   */
+  function canResume(session, conversationId) {
+    const profile = deps.getProfile(session.profileId);
+    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
+    if (!deps.withAccountResume(base, conversationId, session.launchTask || null)) return false;
+    if (hasTranscript(session, conversationId)) return true;
+    console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} is not on disk - not moved to another account`);
+    return false;
+  }
+
+  /**
+   * Restarts the tab on `conversationId`, says so, and checks that the CLI
+   * came up: one more try when it did not, then Mati is asked.
+   */
+  function reopen(session, conversationId, notice, attempt = 1) {
+    session.resumeId = conversationId;
+    deps.restartSession(session);
+    sendNotice(session, notice);
+    if (!deps.resumeOutcome) return;
+    deps.resumeOutcome(session, conversationId).then((outcome) => {
+      if (outcome !== 'failed') return;
+      const retry = attempt < MAX_RESUME_ATTEMPTS;
+      console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} did not resume (attempt ${attempt} of ${MAX_RESUME_ATTEMPTS})`);
+      const text = resumeFailedNotice(conversationId, retry, lang());
+      if (retry) {
+        reopen(session, conversationId, text, attempt + 1);
+        return;
+      }
+      sendNotice(session, text);
+      if (deps.onResumeFailed) deps.onResumeFailed(session);
+    }).catch((err) => {
+      console.warn(`[accounts] tab ${session.id}: resume check failed (${(err && err.message) || err})`);
+    });
+  }
 
   /**
    * Account failover for one tab. Marks the tab's account as cooling down and,
@@ -52,29 +122,27 @@ function createTabFailover(deps) {
    * @returns {boolean}
    */
   function failoverTab(session, resetsAt) {
-    if (session.readOnly || session.ownBackend || !session.transcriptId) return false;
+    const conversationId = liveConversationId(session);
+    if (session.readOnly || session.ownBackend || !conversationId) return false;
     const t = now();
     // The same account failing twice in a row this fast means the switch did not
     // help (e.g. a resume that cannot start) - stop and wait instead of looping.
     const sameAccount = session.lastFailoverFrom === (session.accountId || null);
     if (sameAccount && session.lastFailoverAt && t - session.lastFailoverAt < TAB_FAILOVER_MIN_GAP_MS) return false;
-    const profile = deps.getProfile(session.profileId);
-    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
-    if (!deps.withAccountResume(base, session.transcriptId, session.launchTask || null)) return false;
+    if (!canResume(session, conversationId)) return false;
     const res = session.accountId
       ? deps.accounts.markLimited(session.accountId, resetsAt)
       : { from: { label: 'default login' }, switchTo: deps.accounts.freeAccount() };
     if (!res.switchTo) return false;
     session.lastFailoverAt = t;
     session.lastFailoverFrom = session.accountId || null;
-    session.resumeId = session.transcriptId;
+    session.resumeId = conversationId;
     const notice = accountSwitchNotice(res.from.label, res.switchTo.label, lang());
     // Deferred: this runs inside the transcript watcher's read, which the
     // restart stops.
     defer(() => {
       if (!isCurrent(session)) return;
-      deps.restartSession(session);
-      deps.send('pty:data', { sessionId: session.id, data: notice });
+      reopen(session, conversationId, notice);
     });
     return true;
   }
@@ -89,7 +157,8 @@ function createTabFailover(deps) {
    * @returns {boolean} the tab was restarted
    */
   function authFailoverTab(session) {
-    if (session.readOnly || session.ownBackend || !session.transcriptId) return false;
+    const conversationId = liveConversationId(session);
+    if (session.readOnly || session.ownBackend || !conversationId) return false;
     const from = session.accountId || null;
     if (!from) {
       sendNotice(session, authNotice(null, null, lang()));
@@ -97,22 +166,19 @@ function createTabFailover(deps) {
     }
     const t = now();
     const repeat = session.lastAuthFailFrom === from && t - (session.lastAuthFailAt || 0) < TAB_FAILOVER_MIN_GAP_MS;
-    const profile = deps.getProfile(session.profileId);
-    const base = profile ? [profile.command, ...(profile.args || [])].join(' ').trim() : '';
     const res = deps.accounts.markAuthFailed(from);
-    if (repeat || !res.from || !deps.withAccountResume(base, session.transcriptId, session.launchTask || null)) {
+    if (repeat || !res.from || !canResume(session, conversationId)) {
       sendNotice(session, authNotice(res.from && res.from.label, null, lang()));
       return false;
     }
     session.lastAuthFailAt = t;
     session.lastAuthFailFrom = from;
-    session.resumeId = session.transcriptId;
+    session.resumeId = conversationId;
     const text = authNotice(res.from.label, res.next ? res.next.label : '', lang());
     // Deferred for the same reason as failoverTab's restart.
     defer(() => {
       if (!isCurrent(session)) return;
-      deps.restartSession(session);
-      sendNotice(session, text);
+      reopen(session, conversationId, text);
     });
     return true;
   }
@@ -146,4 +212,4 @@ function authNotice(from, to, lang) {
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
-module.exports = { createTabFailover, accountSwitchNotice, authNotice, TAB_FAILOVER_MIN_GAP_MS };
+module.exports = { createTabFailover, accountSwitchNotice, authNotice, resumeFailedNotice, TAB_FAILOVER_MIN_GAP_MS };
