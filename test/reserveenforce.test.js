@@ -11,7 +11,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createReserveEnforcer, ESC_ECHO_MS } = require('../src/reserveenforce');
+const { createReserveEnforcer, ESC_GAP_MS } = require('../src/reserveenforce');
+const { createStatusBoard } = require('../src/sessionstatus');
 
 const NOW = Date.parse('2026-11-19T10:00:00Z');
 const RESET = NOW + 2 * 60 * 60 * 1000;
@@ -137,22 +138,88 @@ test('a throwing handler for one session does not stop the others, and is logged
   assert.match(lines[0], /t1.*boom/);
 });
 
-test('the turn start right after an Esc stop is its interrupt echo - taken once, then gone', () => {
+/**
+ * One tab on a reserved account with the real status light and a handler that
+ * stops it the way main's stopReservedTurn does. `escs` = when each Esc went out.
+ */
+function escFixture() {
   const clock = { t: NOW };
-  const { enforcer } = fixture({ deps: { now: () => clock.t } });
-  assert.equal(enforcer.takeEscEcho('t1'), false, 'no stop, no echo');
-  enforcer.noteEscStop('t1');
-  clock.t += 200;
-  assert.equal(enforcer.takeEscEcho('t1'), true, 'the interrupt entry is dropped');
-  assert.equal(enforcer.takeEscEcho('t1'), false, 'the next turn start is a real one');
+  const board = createStatusBoard({ now: () => clock.t });
+  const session = tab('t1', 'acc-a');
+  const escs = [];
+  const { enforcer } = fixture({
+    sessions: [session],
+    deps: {
+      now: () => clock.t,
+      isWorking: (s) => (board.current(s.id) || {}).state === 'working',
+      onReserveHit: (s, until) => {
+        board.limit(s.id, until);
+        enforcer.noteEscStop(s.id);
+        escs.push(clock.t - NOW);
+      },
+    },
+  });
+  const wait = (ms) => {
+    for (let gone = 0; gone < ms; gone += 100) {
+      clock.t += 100;
+      board.tick();
+    }
+  };
+  const turnStart = () => {
+    board.turnStart(session.id);
+    return enforcer.onTurnStart(session);
+  };
+  board.activity(session.id);
+  wait(1500);
+  return { enforcer, escs, wait, turnStart };
+}
+
+// Two Escs in a row on an idle prompt open Claude Code's Rewind panel, and a
+// tab behind that panel takes no input and no background results
+// (2026-12-23: a Blade&Bullet tab stood on it for hours).
+test('a second usage reading before the light leaves "working" sends no second Esc', () => {
+  const f = escFixture();
+  assert.equal(f.enforcer.sweep(), 1);
+  f.wait(300);
+  assert.equal(f.enforcer.sweep(), 0);
+  assert.equal(f.escs.length, 1);
 });
 
-test('an echo window that ran out is not taken - a later real turn start is still checked', () => {
-  const clock = { t: NOW };
-  const { enforcer } = fixture({ deps: { now: () => clock.t } });
+test('turn starts right after an Esc stop send no second Esc', () => {
+  const f = escFixture();
+  f.enforcer.sweep();
+  f.wait(200);
+  assert.equal(f.turnStart(), false);
+  f.wait(200);
+  assert.equal(f.turnStart(), false);
+  assert.equal(f.escs.length, 1);
+});
+
+test('a turn that started inside the gap is stopped by the next usage reading', () => {
+  const f = escFixture();
+  f.enforcer.sweep();
+  f.wait(200);
+  f.turnStart();
+  f.wait(ESC_GAP_MS);
+  assert.equal(f.enforcer.sweep(), 1);
+  assert.equal(f.escs.length, 2);
+  assert.ok(f.escs[1] - f.escs[0] >= ESC_GAP_MS);
+});
+
+test('a real turn start after the gap is stopped at once', () => {
+  const f = escFixture();
+  f.enforcer.sweep();
+  f.wait(ESC_GAP_MS + 100);
+  assert.equal(f.turnStart(), true);
+  assert.equal(f.escs.length, 2);
+});
+
+test('the gap of one tab does not shield another', () => {
+  const sessions = [tab('t1', 'acc-a'), tab('t3', 'acc-a')];
+  const { enforcer, hits } = fixture({ sessions, working: ['t1', 't3'] });
   enforcer.noteEscStop('t1');
-  clock.t += ESC_ECHO_MS + 1;
-  assert.equal(enforcer.takeEscEcho('t1'), false);
+  assert.equal(enforcer.sweep(), 1);
+  assert.deepEqual(hits.map((h) => h.id), ['t3']);
 });
 
 // ---- the real chain: store + reserve check + failover, wired like main.js ----

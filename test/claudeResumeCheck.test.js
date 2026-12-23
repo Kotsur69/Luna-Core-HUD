@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createResumeCheck, OLD_PROCESS_WRITE_MS } = require('../src/claudeResumeCheck');
-const { hasChildProcess } = require('../src/sessionProcs');
+const { hasChildProcess, runsClaude } = require('../src/sessionProcs');
 const { createTabFailover } = require('../src/claudefailover');
 const { withAccountResume } = require('../src/launch');
 
@@ -84,6 +84,25 @@ test('hasChildProcess: true with a CLI below the shell, false on a bare prompt',
   // An empty or partial list says nothing: never "not running".
   await assert.rejects(hasChildProcess(999, opts), /not in the process list/);
   await assert.rejects(hasChildProcess(100, { ...opts, runner: async () => '' }), /not in the process list/);
+});
+
+test('runsClaude: only Claude Code below the shell counts, not what else runs there', async () => {
+  const row = (ProcessId, ParentProcessId, Name, CommandLine = '') => ({ ProcessId, ParentProcessId, Name, CommandLine });
+  const rows = [
+    row(100, 1, 'powershell.exe'),
+    row(101, 100, 'claude.exe', '"C:\\Users\\x\\.local\\bin\\claude.exe" --resume'),
+    row(200, 1, 'powershell.exe'),
+    row(201, 200, 'node.exe', 'node C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js'),
+    row(300, 1, 'powershell.exe'),
+    row(301, 300, 'node.exe', 'node server.js'),
+    row(400, 1, 'powershell.exe'),
+  ];
+  const opts = { platform: 'win32', runner: async () => JSON.stringify(rows) };
+  assert.equal(await runsClaude(100, opts), true, 'native binary');
+  assert.equal(await runsClaude(200, opts), true, 'npm package');
+  assert.equal(await runsClaude(300, opts), false, 'a dev server');
+  assert.equal(await runsClaude(400, opts), false, 'a bare prompt');
+  await assert.rejects(runsClaude(999, opts), /not in the process list/);
 });
 
 /** failoverTab with a scripted outcome for each resume. */

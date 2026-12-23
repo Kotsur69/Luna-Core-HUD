@@ -24,6 +24,17 @@ function accountSwitchNotice(from, to, lang) {
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
+/** First message of a tab that waited for its own account's reset. No quotes in it. */
+const LIMIT_RESET_MESSAGE = 'The usage limit has reset. Continue exactly where you left off.';
+
+/** The terminal line shown when a tab continues on the account it waited for. */
+function limitResetNotice(label, lang) {
+  const text = lang === 'pl'
+    ? `[LunaCore] Limit na koncie ${label} zresetowany. Kontynuuje.`
+    : `[LunaCore] The limit on ${label} has reset. Continuing.`;
+  return `\x1b[2;33m${text}\x1b[0m\r\n`;
+}
+
 /** The terminal line shown when the moved conversation did not start: again, or given up. */
 function resumeFailedNotice(conversationId, retry, lang) {
   const pl = lang === 'pl';
@@ -88,10 +99,12 @@ function createTabFailover(deps) {
 
   /**
    * Restarts the tab on `conversationId`, says so, and checks that the CLI
-   * came up: one more try when it did not, then Mati is asked.
+   * came up: one more try when it did not, then Mati is asked. `message`: the
+   * first message instead of the "moved to another account" one.
    */
-  function reopen(session, conversationId, notice, attempt = 1) {
+  function reopen(session, conversationId, notice, { message = null, attempt = 1 } = {}) {
     session.resumeId = conversationId;
+    session.resumeMessage = message;
     deps.restartSession(session);
     sendNotice(session, notice);
     if (!deps.resumeOutcome) return;
@@ -101,7 +114,7 @@ function createTabFailover(deps) {
       console.warn(`[accounts] tab ${session.id}: conversation ${conversationId} did not resume (attempt ${attempt} of ${MAX_RESUME_ATTEMPTS})`);
       const text = resumeFailedNotice(conversationId, retry, lang());
       if (retry) {
-        reopen(session, conversationId, text, attempt + 1);
+        reopen(session, conversationId, text, { message, attempt: attempt + 1 });
         return;
       }
       sendNotice(session, text);
@@ -148,6 +161,25 @@ function createTabFailover(deps) {
   }
 
   /**
+   * A tab that waited for a reset (src/tabLimitWait.js) goes on: its
+   * conversation reopens on the account that is free now, its own or another.
+   * @param {object} session
+   * @param {{id:string, label:string}} account the free account the restart will pick
+   * @returns {boolean} false: the conversation cannot be reopened, nothing done
+   */
+  function continueTab(session, account) {
+    const conversationId = liveConversationId(session);
+    if (!conversationId || !canResume(session, conversationId)) return false;
+    if (account.id === session.accountId) {
+      reopen(session, conversationId, limitResetNotice(account.label, lang()), { message: LIMIT_RESET_MESSAGE });
+      return true;
+    }
+    const from = deps.accounts.list().accounts.find((a) => a.id === session.accountId);
+    reopen(session, conversationId, accountSwitchNotice(from ? from.label : '?', account.label, lang()));
+    return true;
+  }
+
+  /**
    * The server rejected the tab's account token (401). The account is marked
    * dead (claudeaccounts markAuthFailed) and the tab resumes on the next
    * account, or on the default /login when none is left. A tab with no
@@ -187,7 +219,7 @@ function createTabFailover(deps) {
     deps.send('pty:data', { sessionId: session.id, data });
   }
 
-  return { failoverTab, authFailoverTab };
+  return { failoverTab, authFailoverTab, continueTab };
 }
 
 /**
@@ -212,4 +244,13 @@ function authNotice(from, to, lang) {
   return `\x1b[2;33m${text}\x1b[0m\r\n`;
 }
 
-module.exports = { createTabFailover, accountSwitchNotice, authNotice, resumeFailedNotice, TAB_FAILOVER_MIN_GAP_MS };
+module.exports = {
+  createTabFailover,
+  liveConversationId,
+  accountSwitchNotice,
+  authNotice,
+  limitResetNotice,
+  resumeFailedNotice,
+  LIMIT_RESET_MESSAGE,
+  TAB_FAILOVER_MIN_GAP_MS,
+};

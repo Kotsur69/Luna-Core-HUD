@@ -28,11 +28,13 @@ const { reserveLimits } = require('./accountreserve');
 const errText = (err) => (err && err.message) || String(err);
 
 /**
- * The Esc that stops a turn makes Claude Code write a "[Request interrupted by
- * user]" entry, which the transcript watcher reads as a new turn start. The
- * first turn start this soon after an Esc stop is that echo, not a new turn.
+ * After an Esc stop the tab is left alone this long. The status light needs a
+ * second to leave "working", so another reading in that second would send a
+ * second Esc - and two Escs on an idle prompt open Claude Code's Rewind panel,
+ * behind which the tab takes no input. A turn that starts inside the gap is
+ * stopped by the next usage reading.
  */
-const ESC_ECHO_MS = 5000;
+const ESC_GAP_MS = 5000;
 
 /**
  * @param {{
@@ -48,8 +50,8 @@ const ESC_ECHO_MS = 5000;
 function createReserveEnforcer(deps) {
   const now = deps.now || Date.now;
   const log = deps.log || (() => {});
-  /** session id -> epoch ms until which its next turn start is the Esc's echo. */
-  const escEchoes = new Map();
+  /** session id -> epoch ms until which it gets no further Esc. */
+  const escGaps = new Map();
 
   /** account id -> epoch ms the reserve holds it until; {} when unreadable. */
   function cooldowns(t) {
@@ -64,8 +66,13 @@ function createReserveEnforcer(deps) {
   /** A live tab that runs on one of the stored Claude accounts. */
   const onAccount = (s) => Boolean(s && s.alive !== false && !s.readOnly && !s.ownBackend && s.accountId);
 
-  /** Hands one session to the limit handler; false when it threw (logged). */
+  /**
+   * Hands one session to the limit handler. False when it was stopped a moment
+   * ago (ESC_GAP_MS) or the handler threw (logged).
+   */
   function hit(session, until) {
+    if (escGaps.get(session.id) > now()) return false;
+    escGaps.delete(session.id);
     try {
       deps.onReserveHit(session, until);
       return true;
@@ -101,32 +108,24 @@ function createReserveEnforcer(deps) {
    * @returns {boolean}
    */
   function onTurnStart(session) {
-    if (!onAccount(session)) return false;
+    const until = heldUntil(session);
+    return until ? hit(session, until) : false;
+  }
+
+  /** Epoch ms the reserve holds this session's account until, null when it does not. */
+  function heldUntil(session) {
+    if (!onAccount(session)) return null;
     const t = now();
     const until = cooldowns(t)[session.accountId];
-    if (!(until > t)) return false;
-    return hit(session, until);
+    return until > t ? until : null;
   }
 
-  /** The handler just stopped `sessionId`'s turn with an Esc. */
+  /** The handler is stopping `sessionId`'s turn with an Esc. */
   function noteEscStop(sessionId) {
-    escEchoes.set(sessionId, now() + ESC_ECHO_MS);
+    escGaps.set(sessionId, now() + ESC_GAP_MS);
   }
 
-  /**
-   * True once for the first turn start right after an Esc stop: that "turn" is
-   * the interrupt entry, and the caller drops it so the tab stays stopped.
-   * @param {string} sessionId
-   * @returns {boolean}
-   */
-  function takeEscEcho(sessionId) {
-    const until = escEchoes.get(sessionId);
-    if (until === undefined) return false;
-    escEchoes.delete(sessionId);
-    return until > now();
-  }
-
-  return { sweep, onTurnStart, noteEscStop, takeEscEcho };
+  return { sweep, onTurnStart, heldUntil, noteEscStop };
 }
 
-module.exports = { createReserveEnforcer, ESC_ECHO_MS };
+module.exports = { createReserveEnforcer, ESC_GAP_MS };
