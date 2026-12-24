@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { lists, addUnit, toggleUnit, toggleManualUnit, toggleTagUnit, hasTag, deleteUnit, projectName, STEER_TAG } from '../mobile/src/todomodel.js';
+import { readFileSync } from 'node:fs';
+import { lists, addUnit, toggleUnit, toggleManualUnit, toggleTagUnit, hasTag, deleteUnit, projectName, rowTags, cardChange, MAX_TEXT_CHARS, STEER_TAG } from '../mobile/src/todomodel.js';
 
 const require = createRequire(import.meta.url);
 const rows = require('../src/cloudrows');
@@ -121,4 +122,47 @@ test('the phone refuses to re-save a card longer than its own limits', () => {
   assert.equal(toggleTagUnit(KEY, item, STEER_TAG, NOW), null);
   // Deleting is still allowed: a tombstone carries no fields to cut.
   assert.equal(deleteUnit(KEY, item, NOW).d, NOW);
+});
+
+test('rowTags keeps a list row short: two plain tags, the rest counted, no run ids', () => {
+  const item = { tags: ['gm-followup', 'run:pmwxsni55', STEER_TAG, 'godmode8', 'lunaswork-unity', 'manual8'] };
+  assert.deepEqual(rowTags(item), { shown: ['gm-followup', 'godmode8'], more: 2 });
+  assert.deepEqual(rowTags({ tags: ['solo'] }), { shown: ['solo'], more: 0 });
+  assert.deepEqual(rowTags({}), { shown: [], more: 0 });
+});
+
+test('cardChange works on the card as it is now, not as the sheet was opened', () => {
+  const card = (v, u) => ({ k: `${KEY}:5`, v: { done: false, at: 5, ...v }, u, d: null });
+  // Opened as "old text"; meanwhile a PC renamed it and added details.
+  const now = mirrorOf([card({ text: 'new text', details: 'from the PC' }, 20)]);
+  const { unit, reason } = cardChange(now, KEY, 5, { done: true }, NOW);
+  assert.equal(reason, '');
+  assert.deepEqual(unit.v, { text: 'new text', details: 'from the PC', done: true, at: 5 });
+
+  assert.deepEqual(cardChange(now, KEY, 5, { done: false }, NOW), { unit: null, reason: 'same' });
+  assert.deepEqual(cardChange(now, KEY, 5, { steer: true }, NOW).unit.v.tags, [STEER_TAG]);
+  assert.equal(cardChange(now, KEY, 5, { manual: true }, NOW).unit.v.manual, true);
+  assert.equal(cardChange(now, KEY, 5, { deleted: true }, NOW).unit.d, NOW);
+});
+
+test('cardChange never brings back a deleted card or saves a cut one', () => {
+  const gone = mirrorOf([{ k: `${KEY}:5`, v: null, u: 30, d: 30 }]);
+  for (const want of [{ done: true }, { steer: true }, { manual: true }, { deleted: true }]) {
+    assert.deepEqual(cardChange(gone, KEY, 5, want, NOW), { unit: null, reason: 'gone' });
+  }
+  assert.deepEqual(cardChange(null, KEY, 5, { done: true }, NOW), { unit: null, reason: 'gone' });
+  const long = { [`${KEY}:5`]: { v: { text: 'x'.repeat(MAX_TEXT_CHARS + 1), done: false, at: 5 }, u: 1, d: null } };
+  assert.deepEqual(cardChange(long, KEY, 5, { done: true }, NOW), { unit: null, reason: 'cut' });
+});
+
+test('the list grids cannot grow past the screen', () => {
+  // A bare auto column takes the width of its widest child: a card with five
+  // tags pushed the page to 471 px on a 393 px iPhone 15 Pro.
+  const css = readFileSync(new URL('../mobile/src/styles.css', import.meta.url), 'utf8');
+  for (const name of ['stack', 'stack-sm', 'todos', 'rows', 'row-col', 'links']) {
+    const rule = css.match(new RegExp(`^\\.${name} \\{[^}]*\\}`, 'm'));
+    assert.ok(rule, `.${name} has a rule`);
+    assert.match(rule[0], /grid-template-columns: minmax\(0, 1fr\)/, `.${name}`);
+  }
+  assert.match(css, /^\.todo \{[^}]*grid-template-columns: var\(--tap\) minmax\(0, 1fr\)/m);
 });

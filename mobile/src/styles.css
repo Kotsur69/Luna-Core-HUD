@@ -304,38 +304,60 @@ main {
 
 /* --- to-dos ------------------------------------------------------------- */
 
-.stack { display: grid; gap: var(--space-4); }
+/* minmax(0, 1fr), never a bare auto column: an auto column grows to its widest
+   child, and one long row then pushes the whole page past the screen edge. */
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 
 .add-row { display: flex; gap: var(--space-2); }
 .add-row .field { flex: 1; min-width: 0; }
 /* A primary button is full-width elsewhere; in a row it must leave the field its space. */
 .add-row .btn { flex: none; width: auto; }
 
-.todos { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.todos { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 
+/* Check on the left, text + chips in the one flexible column (views/todocard.js). */
 .todo {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 52px;
-  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  display: grid;
+  grid-template-columns: var(--tap) minmax(0, 1fr);
   border: 1px solid var(--edge);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
 }
 
 .todo-check {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: var(--tap);
-  padding: 0 var(--space-1);
+  display: grid;
+  place-items: start center;
+  min-height: 52px;
+  padding: 14px 0 0;
   border: 0;
   background: transparent;
-  text-align: left;
-  overflow-wrap: anywhere;
 }
+
+.todo-open {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 52px;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: left;
+  transition: background var(--dur) var(--ease-out);
+}
+.todo-open:active { background: var(--bg-raised); }
+
+/* Three lines are enough to recognise a card; the sheet shows all of it. */
+.todo-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.todo-meta { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
 
 .box {
   flex: none;
@@ -362,20 +384,47 @@ main {
   box-shadow: inset 3px 0 0 var(--manual-edge);
 }
 .todo-chip {
-  flex: none;
+  max-width: 100%;
   padding: 0 var(--space-2);
-  border: 1px solid var(--manual-edge, var(--edge));
+  overflow: hidden;
+  border: 1px solid var(--edge);
   border-radius: var(--radius-sm);
-  color: var(--text);
+  color: var(--text-dim);
   font-size: 12px;
   line-height: 1.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.todo-manual-btn { font-size: 18px; filter: grayscale(1); opacity: 0.7; }
-.todo-manual-btn[aria-pressed='true'] { filter: none; opacity: 1; }
-.todo-steer-btn { font-size: 18px; filter: grayscale(1); opacity: 0.7; }
-.todo-steer-btn[aria-pressed='true'] { filter: none; opacity: 1; }
-.todo-chip.is-steer { border-color: color-mix(in srgb, var(--neon-cyan) 85%, transparent); }
-.todo-chip.is-tag { border-color: var(--edge); color: var(--text-dim); }
+.todo-chip.is-manual { border-color: color-mix(in srgb, var(--bad) 85%, transparent); color: var(--text); }
+.todo-chip.is-steer { border-color: color-mix(in srgb, var(--neon-cyan) 85%, transparent); color: var(--text); }
+.todo-steer-btn[aria-pressed='true'] { border-color: var(--neon-cyan); color: var(--neon-cyan); }
+
+/* Done cards, folded under the open ones. */
+.todo-done > summary { display: flex; align-items: center; min-height: var(--tap); cursor: pointer; }
+.todo-done > summary::before { content: '\203A'; margin-right: var(--space-2); font-size: 18px; transition: transform var(--dur) var(--ease-out); }
+.todo-done[open] > summary::before { transform: rotate(90deg); }
+.todo-done[open] > summary { margin-bottom: var(--space-2); }
+
+/* The card sheet: title and actions stay put, the text between them scrolls. */
+.card-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: calc(100dvh - var(--safe-top) - var(--space-5));
+}
+.card-sheet-head { display: flex; align-items: flex-start; gap: var(--space-2); }
+.card-sheet:focus { outline: none; }
+/* A title can hold a whole note: past a third of the screen it scrolls, so the buttons never leave it. */
+.card-title { flex: 1; min-width: 0; max-height: 33dvh; margin: 10px 0 0; overflow-y: auto; font: 600 17px/1.4 var(--font-ui); overflow-wrap: anywhere; }
+.card-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.card-sheet-body > p { margin: 0; }
+.card-sheet-foot { flex: none; padding-top: var(--space-3); border-top: 1px solid var(--edge); }
+.card-toggle { justify-content: flex-start; width: 100%; padding: var(--space-2) var(--space-3); border-color: var(--edge); background: var(--bg-raised); font-size: 14px; font-weight: 400; text-align: left; }
+.card-toggle svg { flex: none; width: 20px; height: 20px; color: var(--text-dim); }
+.card-toggle.is-steer.is-on { border-color: var(--neon-cyan); }
+.card-toggle.is-steer.is-on svg { color: var(--neon-cyan); }
+.card-toggle.is-manual.is-on { border-color: var(--bad); }
+.card-toggle.is-manual.is-on svg { color: var(--bad); }
 /* Steer (Luna's Work schedules it first): the manual edge bar in cyan. A row
    that is both keeps the red manual bar, the stronger signal. */
 .todo.is-steer:not(.is-manual) { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--neon-cyan) 85%, transparent); }
@@ -405,7 +454,7 @@ main {
   background: var(--bg-panel);
 }
 
-.stack-sm { display: grid; gap: var(--space-3); }
+.stack-sm { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .grid-2 { display: grid; grid-template-columns: 1fr 1.3fr; gap: var(--space-2); }
 
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -470,13 +519,13 @@ main {
 .card .section-title { margin: 0 0 var(--space-3); }
 .card.stack-sm .section-title { margin: 0; }
 
-.rows { list-style: none; margin: 0; padding: 0; display: grid; }
+.rows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .rows > li { padding: var(--space-2) 0; border-top: 1px solid var(--edge); }
 .rows > li:first-child { border-top: 0; padding-top: 0; }
 .rows > li:last-child { padding-bottom: 0; }
 
 .row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--tap); }
-.row-col { display: grid; gap: var(--space-2); }
+.row-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 
 .bill.is-overdue .status { color: var(--bad); }
 .bill.is-soon .status { color: var(--warn); }
@@ -528,7 +577,7 @@ main {
 .bullets { margin: var(--space-2) 0 0; padding-left: var(--space-4); display: grid; gap: var(--space-2); line-height: 1.5; }
 .bullets li { overflow-wrap: anywhere; }
 
-.links { list-style: none; margin: 0; padding: 0; display: grid; }
+.links { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .links > li + li { border-top: 1px solid var(--edge); }
 .link-row {
   display: flex;

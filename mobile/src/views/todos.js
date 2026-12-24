@@ -13,13 +13,16 @@
 
 import { h, icon, ICONS } from '../dom.js';
 import { t, tf } from '../i18n.js';
-import { lists, addUnit, toggleUnit, toggleManualUnit, toggleTagUnit, hasTag, isCut, deleteUnit, STEER_TAG, MAX_TEXT_CHARS } from '../todomodel.js';
+import { lists, addUnit, cardChange, STEER_TAG, MAX_TEXT_CHARS } from '../todomodel.js';
 import { PICK_KEY } from '../cloud.js';
 import { hostList } from '../hostmodel.js';
 import { godmodeHosts, pickGodmodeHost, projectIdFor, pickableCards, defaultSelection, toggleSelection, planPayload } from '../godmodestart.js';
 import { createRunners } from './hostrun.js';
+import { todoRow } from './todocard.js';
 
 const SCOPE = 'todos';
+/** What the phone says when a card change has nothing to write (todomodel.cardChange). */
+const REFUSED = { gone: 'todoGone', cut: 'todoTooLong', full: 'todoTagsFull' };
 
 function remembered() {
   try {
@@ -57,9 +60,15 @@ export function mountTodos(main, { cloud, toast }) {
   let draft = '';
   // The add form's Steer toggle: the next card goes out tagged `steer`.
   let steerDraft = false;
+  // A refresh re-renders the list: the fold stays the way Mati left it.
+  let doneOpen = false;
 
   async function act(unit) {
-    if (!unit || busy) return false;
+    if (!unit) return false;
+    if (busy) {
+      toast(t('saveBusy'));
+      return false;
+    }
     busy = true;
     try {
       const s = await cloud.write(SCOPE, unit);
@@ -74,57 +83,24 @@ export function mountTodos(main, { cloud, toast }) {
     }
   }
 
-  /** A tick / tag / manual change, refused with a notice when this build would save the item cut. */
-  function change(item, build) {
-    if (isCut(item)) {
-      toast(t('todoTooLong'), true);
-      return Promise.resolve(false);
-    }
-    return act(build());
+  /** A card change, built from the newest mirror; one that can't be saved says why. */
+  function setCard(key, at, want) {
+    const { unit, reason } = cardChange(lastMirror, key, at, want);
+    if (unit) return act(unit);
+    if (REFUSED[reason]) toast(t(REFUSED[reason]), true);
+    rerender();
+    return Promise.resolve(false);
   }
 
-  function itemRow(key, item) {
-    const del = () => {
-      if (confirm(t('confirmDelete'))) act(deleteUnit(key, item));
-    };
-    const manual = item.manual === true;
-    const steer = hasTag(item, STEER_TAG);
-    const tagChips = (item.tags || []).map((tag) =>
-      tag === STEER_TAG ? h('span', { class: 'todo-chip is-steer' }, t('steer')) : h('span', { class: 'todo-chip is-tag' }, `#${tag}`),
-    );
-    return h(
-      'li',
-      { class: `todo${item.done ? ' is-done' : ''}${manual ? ' is-manual' : ''}${steer ? ' is-steer' : ''}` },
-      h(
-        'button',
-        { class: 'todo-check', role: 'checkbox', 'aria-checked': String(item.done), onclick: () => change(item, () => toggleUnit(key, item)) },
-        h('span', { class: 'box' }, item.done ? icon(ICONS.check) : null),
-        h('span', { class: 'todo-text' }, item.text),
-        manual ? h('span', { class: 'todo-chip' }, t('manual')) : null,
-        ...tagChips,
-      ),
-      h(
-        'button',
-        {
-          class: 'icon-btn todo-steer-btn',
-          'aria-pressed': String(steer),
-          'aria-label': `${t(steer ? 'steerOff' : 'steerOn')}: ${item.text}`,
-          onclick: () => change(item, () => toggleTagUnit(key, item, STEER_TAG)),
-        },
-        '🧭',
-      ),
-      h(
-        'button',
-        {
-          class: 'icon-btn todo-manual-btn',
-          'aria-pressed': String(manual),
-          'aria-label': `${t(manual ? 'manualOff' : 'manualOn')}: ${item.text}`,
-          onclick: () => change(item, () => toggleManualUnit(key, item)),
-        },
-        '✋',
-      ),
-      h('button', { class: 'icon-btn', 'aria-label': `${t('delete')}: ${item.text}`, onclick: del }, icon(ICONS.trash)),
-    );
+  const itemRow = (key, item) => todoRow(item, (want) => setCard(key, item.at, want));
+
+  /** Done cards, folded: the open ones are what the screen is for. */
+  function doneSection(done) {
+    const el = h('details', { class: 'todo-done', open: doneOpen }, h('summary', { class: 'section-title' }, `${t('done')} · ${done.length}`), h('ul', { class: 'todos' }, done.map((i) => itemRow(picked, i))));
+    el.addEventListener('toggle', () => {
+      doneOpen = el.open;
+    });
+    return el;
   }
 
   function picker(all, mirror) {
@@ -173,7 +149,7 @@ export function mountTodos(main, { cloud, toast }) {
           steerBtn.title = t(steerDraft ? 'steerNewOff' : 'steerNewOn');
         },
       },
-      '🧭',
+      icon(ICONS.compass),
     );
     const form = h(
       'form',
@@ -293,6 +269,9 @@ export function mountTodos(main, { cloud, toast }) {
     const open = list.items.filter((i) => !i.done);
     const done = list.items.filter((i) => i.done);
     const typing = document.activeElement?.id === 'todo-new';
+    // Keyboard and VoiceOver users keep their place: the focused row's twin gets the focus back.
+    const focused = document.activeElement?.closest?.('.todo') ? document.activeElement : null;
+    const focusAgain = focused && `.todo[data-at="${focused.closest('.todo').dataset.at}"] .${focused.classList[0]}`;
     main.replaceChildren(
       h(
         'div',
@@ -301,11 +280,11 @@ export function mountTodos(main, { cloud, toast }) {
         godmodeSection(list),
         selecting ? null : addForm(),
         selecting ? null : open.length ? h('ul', { class: 'todos' }, open.map((i) => itemRow(picked, i))) : h('p', { class: 'empty' }, t('emptyItems')),
-        done.length ? h('h2', { class: 'section-title' }, `${t('done')} · ${done.length}`) : null,
-        done.length ? h('ul', { class: 'todos' }, done.map((i) => itemRow(picked, i))) : null,
+        done.length ? doneSection(done) : null,
       ),
     );
     if (typing) document.getElementById('todo-new')?.focus();
+    else if (focusAgain) main.querySelector(focusAgain)?.focus({ preventScroll: true });
   }
 
   /** The hosts' heartbeats: which PCs take godmode.plan. A failed pull keeps the cached copy. */
