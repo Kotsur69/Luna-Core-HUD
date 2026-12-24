@@ -7,7 +7,17 @@ center, clickable action buttons on the left, and a status monitor on the right.
 It adds control and visibility **without spending a single extra token** — it never
 injects prompts or touches the `claude` binary.
 
-> **Current release: v0.43.0 — Codex CLI gets your Claude setup, macOS support and HUD-phone parity.**
+> **Current release: v0.43.1 — Account switches keep the live conversation.**
+> - Fix: wait out the limit and go on, without opening Rewind
+> - Fix: notice when a moved tab did not come back
+> - Fix: read transcripts over 512 MB instead of going blind
+> - Fix: move a tab on the conversation it is on, not its launch id
+> - Fix: Luna Work panel names a tool-down pause instead of a generic wait
+> - Fix: gameplay cards that mention the playtest driver no longer count as
+>   harness work
+> - Fix: re-added project no longer vanishes across PCs
+>
+> **v0.43.0 — Codex CLI gets your Claude setup, macOS support and HUD-phone parity.**
 > - mirror the applied Claude setup into Codex CLI, like agy
 > - inbox cleanup on agy through the Gmail API
 > - wire before-quit cleanup, macOS UI unsupported states, and darwin unit
