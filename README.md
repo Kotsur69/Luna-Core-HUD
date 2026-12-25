@@ -7,7 +7,44 @@ center, clickable action buttons on the left, and a status monitor on the right.
 It adds control and visibility **without spending a single extra token** — it never
 injects prompts or touches the `claude` binary.
 
-> **Current release: v0.43.1 — Account switches keep the live conversation.**
+> **Current release: v0.44.0 — Let Opus decide, pair by QR code, half the CPU.**
+> - Memory inbox: "Let Opus decide" approves, rejects and tidies everything
+>   that waits. What it is not sure of stays with you, and every decision
+>   can be undone for 14 days. Optional once a day, off by default
+> - Pair a phone by scanning a QR code
+> - Starting LunaCore twice shows the window that is already running
+> - Less than half the CPU while Claude works, almost none for background
+>   checks
+> - A long transcript no longer freezes the window
+> - Fix: An unreadable or locked file never counts as an empty one, so sync
+>   cannot delete to-dos or settings because of it
+> - Fix: No synced entry is skipped when two PCs save at the same moment,
+>   and older gaps are filled in once a week
+> - Fix: A full to-do list refuses card 201 instead of dropping one
+> - Fix: God Mode and Luna's Work: no lost side of a conflict, no rollback
+>   after a crashed playtest, Stop really stops, and no .env is committed by
+>   mistake
+> - Fix: File links open your editor on Windows
+> - Fix: Bills with payday 29-31 count once; a new due day keeps the past
+>   calendar events
+> - Fix: A restarted tab notices the next approval prompt
+> - Fix: The usage meter reads a Claude profile, once per refresh
+> - Fix: Forms keep what you typed, hidden fields are hidden, Tab stays
+>   inside a dialog
+> - Fix: The Media Deck works in the installed app
+> - Fix: An interview tab also goes on with whichever Claude account is free
+>   first
+> - Phone: the to-do page fits the screen
+> - Phone: opens offline with your saved data
+> - Phone: alerts come back by themselves after the phone lost them
+> - Phone: Approve and Stop no longer wait behind a slow command
+> - Phone: a chat can be resumed after the PC host restarted
+> - Update all your PCs together: an older version can still sync wrong
+>   deletions
+> - macOS: closing the window now quits LunaCore, as on Windows (not tested
+>   on a Mac)
+>
+> **v0.43.1 — Account switches keep the live conversation.**
 > - Fix: wait out the limit and go on, without opening Rewind
 > - Fix: notice when a moved tab did not come back
 > - Fix: read transcripts over 512 MB instead of going blind
