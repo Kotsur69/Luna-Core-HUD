@@ -379,12 +379,12 @@
           <button type="button" class="afile-scope__btn" data-view="week" aria-pressed="true" data-i18n="mc.cal.view.week">Tydzien</button>
           <button type="button" class="afile-scope__btn" data-view="month" aria-pressed="false" data-i18n="mc.cal.view.month">Miesiac</button>
         </span>
-        <button id="mc-cal-refresh" class="usage-refresh" data-i18n-title="mc.cal.refresh" title="Wczytaj agende" aria-label="Wczytaj agende">&#8635;</button>
+        <button id="mc-cal-refresh" class="usage-refresh" data-i18n-title="mc.cal.refresh" title="Wczytaj agende" data-i18n-aria="mc.cal.refresh" aria-label="Wczytaj agende">&#8635;</button>
       </h2>
       <form id="mc-cal-form" class="todo-form mc-quick">
         <label for="mc-cal-input" class="mc-sr" data-i18n="mc.cal.quick">Szybkie dodawanie</label>
         <input id="mc-cal-input" class="mc-input" maxlength="300" spellcheck="false" autocomplete="off" data-i18n-ph="mc.cal.placeholder" placeholder="Trackday Tor Poznan sobota 9-16" />
-        <button type="submit" class="port-btn" data-i18n-title="mc.cal.parse" title="Rozpoznaj wydarzenie" aria-label="Rozpoznaj wydarzenie">+</button>
+        <button type="submit" class="port-btn" data-i18n-title="mc.cal.parse" title="Rozpoznaj wydarzenie" data-i18n-aria="mc.cal.parse" aria-label="Rozpoznaj wydarzenie">+</button>
       </form>
       <div id="mc-cal-draft" class="mc-draft" hidden></div>
       <p id="mc-cal-status" class="hint mc-status" role="status" aria-live="polite"></p>
@@ -615,7 +615,7 @@
           <option value="normal" data-i18n="todo.sort.normal">Zwykle najpierw</option>
         </select>
       </label>
-      <p id="todo-empty" class="hint" data-i18n="todo.empty">Brak zadan.</p>
+      <p id="todo-empty" class="hint" role="status" data-i18n="todo.empty">Brak zadan.</p>
       <ul id="todo-list" class="todo-list"></ul>
       <button id="todo-clear" class="pad-send" data-i18n="todo.clearDone">Usun zrobione</button>
       <!-- God Mode v2 planner (DONE_ORCHESTRATOR_PLAN.md slice 3) - opens #orchestra. -->
@@ -1176,7 +1176,7 @@
   <!-- Overlay is empty in HTML; renderer.js builds the rows from the action aggregate. -->
   <div id="palette" class="palette" hidden>
     <div class="palette__backdrop" data-palette-close></div>
-    <div class="palette__modal" role="dialog" aria-modal="true" aria-label="Paleta komend">
+    <div class="palette__modal" role="dialog" aria-modal="true" data-i18n-aria="palette.title" aria-label="Paleta komend">
       <div class="palette__bar">
         <span class="palette__glyph">⌘</span>
         <input
@@ -1191,7 +1191,7 @@
           aria-expanded="true"
         />
       </div>
-      <ul id="palette-list" class="palette__list" role="listbox" aria-label="Wyniki"></ul>
+      <ul id="palette-list" class="palette__list" role="listbox" data-i18n-aria="palette.results" aria-label="Wyniki"></ul>
       <div class="palette__foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="palette.foot.nav">nawigacja</span></span>
         <span><kbd>Enter</kbd> <span data-i18n="palette.foot.use">uzyj</span></span>
@@ -1211,12 +1211,12 @@
        typed message, never a click. -->
   <div id="gitquick" class="palette gitquick" tabindex="-1" hidden>
     <div class="palette__backdrop" data-gitquick-close></div>
-    <div class="palette__modal gitquick__modal" role="dialog" aria-modal="true" aria-label="Szybkie akcje Git">
+    <div class="palette__modal gitquick__modal" role="dialog" aria-modal="true" data-i18n-aria="gitquick.title" aria-label="Szybkie akcje Git">
       <div class="palette__bar">
         <span class="palette__glyph">⎇</span>
         <span class="gitquick__heading" data-i18n="gitquick.title">Szybkie akcje Git</span>
       </div>
-      <ul id="gitquick-list" class="palette__list" role="listbox" aria-label="Akcje"></ul>
+      <ul id="gitquick-list" class="palette__list" role="listbox" data-i18n-aria="actions.title" aria-label="Akcje"></ul>
       <div id="gitquick-message" class="gitquick__message" hidden>
         <input
           id="gitquick-message-input"
@@ -1247,7 +1247,7 @@
        built by modules/shortcuts.js, which still owns the table + drift guard. -->
   <div id="shortcuts" class="palette shortcuts-overlay" tabindex="-1" hidden>
     <div class="palette__backdrop" data-shortcuts-close></div>
-    <div class="palette__modal" role="dialog" aria-modal="true" aria-label="Skroty klawiszowe">
+    <div class="palette__modal" role="dialog" aria-modal="true" data-i18n-aria="shortcuts.title" aria-label="Skroty klawiszowe">
       <div class="palette__bar">
         <span class="palette__glyph">⌨</span>
         <span class="shortcuts-overlay__heading" data-i18n="shortcuts.title">Skroty klawiszowe</span>
@@ -1428,7 +1428,7 @@
 
   <div id="libraries" class="palette libraries-overlay" tabindex="-1" hidden>
     <div class="palette__backdrop" data-libraries-close></div>
-    <div class="palette__modal" role="dialog" aria-modal="true" aria-label="Polecane biblioteki i narzedzia">
+    <div class="palette__modal" role="dialog" aria-modal="true" data-i18n-aria="libraries.title" aria-label="Polecane biblioteki i narzedzia">
       <div class="palette__bar">
         <span class="palette__glyph">◈</span>
         <input
@@ -2859,10 +2859,10 @@
        as the palette/termcustom overlays above. -->
   <div id="stimeline-modal" class="stimeline-modal" hidden>
     <div class="stimeline-modal__backdrop" data-stimeline-close></div>
-    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" aria-label="Podglad tury">
+    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" data-i18n-aria="sessiontimeline.turn" aria-label="Podglad tury">
       <div class="stimeline-modal__bar">
         <span id="stimeline-modal-time" class="stimeline-modal__time"></span>
-        <button type="button" id="stimeline-modal-closebtn" class="stimeline-modal__closebtn" data-stimeline-close aria-label="Zamknij">×</button>
+        <button type="button" id="stimeline-modal-closebtn" class="stimeline-modal__closebtn" data-stimeline-close data-i18n-aria="sessiontimeline.close" aria-label="Zamknij">×</button>
       </div>
       <pre id="stimeline-modal-text" class="stimeline-modal__text"></pre>
       <p id="stimeline-modal-truncated" class="hint" data-i18n="sessiontimeline.truncated" hidden>...fragment obciety.</p>
@@ -2877,13 +2877,13 @@
        createElement line painting live in modules/activefiles.js. -->
   <div id="filediff-modal" class="stimeline-modal" hidden>
     <div class="stimeline-modal__backdrop" data-filediff-close></div>
-    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" aria-label="Podglad diffa pliku">
+    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" data-i18n-aria="activefiles.diff.title" aria-label="Diff pliku">
       <div class="stimeline-modal__bar">
         <span id="filediff-modal-title" class="stimeline-modal__time"></span>
         <!-- Maximize / restore. Glyph, aria-pressed and both i18n keys are
              flipped by modules/activefiles.js (setDiffMax); F toggles it too. -->
         <button type="button" id="filediff-modal-maxbtn" class="stimeline-modal__closebtn filediff-modal__maxbtn" data-i18n-title="activefiles.diff.maximize" data-i18n-aria="activefiles.diff.maximize" aria-label="Powieksz" aria-pressed="false">□</button>
-        <button type="button" id="filediff-modal-closebtn" class="stimeline-modal__closebtn" data-filediff-close data-i18n-title="activefiles.diff.close" aria-label="Zamknij">×</button>
+        <button type="button" id="filediff-modal-closebtn" class="stimeline-modal__closebtn" data-filediff-close data-i18n-title="activefiles.diff.close" data-i18n-aria="activefiles.diff.close" aria-label="Zamknij">×</button>
       </div>
       <pre id="filediff-modal-text" class="stimeline-modal__text filediff__text"></pre>
       <p id="filediff-modal-truncated" class="hint" data-i18n="activefiles.diff.truncated" hidden>...diff obciety.</p>
@@ -2895,12 +2895,12 @@
        filling it in lives in modules/mcp.js. -->
   <div id="mcpcall-modal" class="stimeline-modal" hidden>
     <div class="stimeline-modal__backdrop" data-mcpcall-close></div>
-    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" aria-label="Szczegoly wywolania MCP">
+    <div class="stimeline-modal__panel" role="dialog" aria-modal="true" data-i18n-aria="mcp.call.title" aria-label="Szczegoly wywolania MCP">
       <div class="stimeline-modal__bar">
         <span id="mcpcall-modal-title" class="mcpcall-modal__title"></span>
         <span id="mcpcall-modal-badge" class="mcpcall-modal__badge"></span>
         <span id="mcpcall-modal-time" class="stimeline-modal__time"></span>
-        <button type="button" id="mcpcall-modal-closebtn" class="stimeline-modal__closebtn" data-mcpcall-close aria-label="Zamknij">×</button>
+        <button type="button" id="mcpcall-modal-closebtn" class="stimeline-modal__closebtn" data-mcpcall-close data-i18n-aria="mcp.call.close" aria-label="Zamknij">×</button>
       </div>
       <p class="mcpcall-modal__label" data-i18n="mcp.call.input">Zapytanie</p>
       <pre id="mcpcall-modal-input" class="stimeline-modal__text mcpcall-modal__block"></pre>

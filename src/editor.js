@@ -15,8 +15,9 @@
 //     path that is not an existing file);
 //   - buildEditorInvocation() only ever substitutes the three placeholders
 //     {file} {line} {col} - no shell metacharacter handling, no string eval;
-//   - main.js spawns with an args array and shell:false, so the raw renderer
-//     string never reaches a shell.
+//   - editorLaunch.js spawns with an args array and shell:false. Windows'
+//     `.cmd` launchers need cmd.exe: every argument is quoted there and a path
+//     cmd.exe could read as anything else is refused.
 //
 // Both functions below are pure (buildEditorInvocation reads process.env only
 // for the documented $VISUAL/$EDITOR fallback) and unit-tested in

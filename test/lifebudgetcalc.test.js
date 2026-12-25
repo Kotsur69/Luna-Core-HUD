@@ -246,9 +246,8 @@ test('payday 31 in a 30-day month: a bill due on the 30th falls inside the perio
   const now = new Date(2027, 3, 30, 12).getTime();
   const s = budgetSummary(store({ income: { amount: 9000, payday: 31 }, bills: [bill('rent', 500, 30), bill('gas', 100, 15)] }), now);
   assert.equal(s.period.start, '2027-04-30');
-  const due = Object.fromEntries(s.bills.map((b) => [b.id, b.dueDate]));
-  assert.equal(due.rent, '2027-04-30');
-  assert.equal(due.gas, '2027-05-15');
+  // Apr 30 - May 30 holds two rents; the period before it (Mar 31 - Apr 29) none.
+  assert.deepEqual(s.bills.map((b) => [b.id, b.dueDate]), [['rent', '2027-04-30'], ['gas', '2027-05-15'], ['rent', '2027-05-30']]);
 });
 
 test('per day never floors a grosz away, and a zero balance is never -0', () => {

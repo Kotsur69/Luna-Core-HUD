@@ -224,7 +224,7 @@ function goalNote(g) {
   const parts = [];
   if (g.monthly) parts.push(t('life.goals.monthly', { amount: money0(g.monthly) }));
   if (g.pct === null) parts.push(t('life.goals.open'));
-  else if (g.pct >= 100) parts.push(t('life.goals.done'));
+  else if (g.pct >= 100) parts.push(t('life.pots.reached'));
   else if (g.perMonth !== null) parts.push(t('life.goals.perMonth', { amount: money(g.perMonth), by: monthLabel(g.by), months: g.monthsLeft }));
   else parts.push(t('life.goals.toGo', { amount: money(Math.max(0, g.target - g.total)) }));
   return parts.join(' · ');
@@ -256,10 +256,10 @@ function goalLine(g) {
 }
 
 function savingsCard(s, goTab) {
-  const card = bucket('life.goals.title');
+  const card = bucket('life.pots.title');
   card.body.append(el('p', 'life-total', t('life.goals.totalSaved', { amount: money(s.totalSaved), month: money(s.savings.committed) })));
   if (!s.goals.length) {
-    card.body.append(el('p', 'hint', t('life.goals.none')), button('life.goals.setUp', () => goTab('settings')));
+    card.body.append(el('p', 'hint', t('life.pots.none')), button('life.goals.setUp', () => goTab('settings')));
     return card.sec;
   }
   const list = el('ul', 'life-list');

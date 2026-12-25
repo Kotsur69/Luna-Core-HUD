@@ -11,6 +11,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const parse = require('../src/providerusageparse');
@@ -291,6 +293,25 @@ test('Codex rollout fallback: a window whose reset has passed is dropped, never 
   const later = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, { ...deps, now: () => Date.parse('2026-11-20T12:00:00Z') });
   assert.equal(later.status, 'unsupported');
   assert.deepEqual(later.limits, []);
+});
+
+test('Codex rollout fallback: the logs are read off the main thread, up to the first one with limits', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-codex-'));
+  t.after(() => fs.promises.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const day = path.join(home, '.codex', 'sessions', '2026', '10', '20');
+  fs.mkdirSync(day, { recursive: true });
+  fs.writeFileSync(path.join(day, 'rollout-1.jsonl'), CODEX_ROLLOUT);
+  fs.writeFileSync(path.join(day, 'rollout-2.jsonl'), '{"type":"session_meta"}\n');
+  fs.writeFileSync(path.join(day, 'rollout-0.jsonl'), CODEX_ROLLOUT);
+  const blocking = t.mock.method(fs, 'readFileSync');
+  const opened = t.mock.method(fs.promises, 'readFile');
+  const usage = await fetchProviderUsage({ id: 'cx', templateId: 'codex-cli', command: 'codex' }, {
+    homedir: () => home, now: () => Date.parse('2026-10-20T11:30:00Z'), request: async () => ({ status: 0, body: '' }),
+  });
+  assert.deepEqual([usage.status, usage.detail], ['ok', 'rollout']);
+  const logs = (mock) => mock.mock.calls.map((c) => path.basename(String(c.arguments[0]))).filter((f) => f.endsWith('.jsonl'));
+  assert.deepEqual(logs(blocking), [], 'a week of logs can be many MB');
+  assert.deepEqual(logs(opened), ['rollout-2.jsonl', 'rollout-1.jsonl'], 'newest first, and no further than needed');
 });
 
 test('Codex: an expired ChatGPT login marks the log reading stale and says so', async () => {

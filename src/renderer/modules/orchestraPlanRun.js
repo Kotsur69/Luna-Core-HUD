@@ -75,6 +75,7 @@ export function planOnlyForm({ disabled, onStart }) {
   const label = el('label', 'orchestra__optlabel', t('orch.planRun.request'));
   const area = el('textarea', 'orchestra__prompt orchestra__request');
   area.id = 'orchestra-plan-request';
+  area.dataset.focusKey = 'plan-request';
   label.htmlFor = area.id;
   area.spellcheck = true;
   area.maxLength = MAX_REQUEST_CHARS;

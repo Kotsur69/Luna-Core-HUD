@@ -151,11 +151,22 @@ function createGcal(deps = {}) {
    * Every event overlapping [from, to) across the visible calendars. The API's
    * timeMin/timeMax overlap rule already includes events that started before
    * the window and are still running in it.
+   *
+   * A calendar that cannot be read (a shared one taken away, a timeout) is left
+   * out and named in `unread`; it does not take the others with it. Only a
+   * lost grant or every calendar failing is an error.
+   * @returns {Promise<{events:object[], unread:string[]}>}
    */
   async function listEvents({ fromIso, toIso, categories }) {
     const cals = await loadCalendars();
-    const lists = await Promise.all(cals.map((c) => calendarEvents(c, fromIso, toIso, categories)));
-    return { events: mergeEvents(lists) };
+    const reads = await Promise.allSettled(cals.map((c) => calendarEvents(c, fromIso, toIso, categories)));
+    const failed = reads.flatMap((r, i) => (r.status === 'rejected' ? [{ name: cals[i].name, err: r.reason }] : []));
+    const lostGrant = failed.find(({ err }) => err && err.reason === 'gcal-auth');
+    if (lostGrant) throw lostGrant.err;
+    if (failed.length > 0 && failed.length === cals.length) throw failed[0].err;
+    for (const { name, err } of failed) console.warn(`[gcal] calendar "${name}" not read: ${(err && err.message) || err}`);
+    const lists = reads.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    return { events: mergeEvents(lists), unread: failed.map(({ name }) => name) };
   }
 
   const calendarKey = (id) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 16);

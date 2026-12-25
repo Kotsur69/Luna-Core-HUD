@@ -33,7 +33,6 @@ import { createSessionsTab } from './workmap.js';
 import { createLunasWorkTab } from './liveMapLunasWork.js';
 
 const overlayEl = typeof document !== 'undefined' ? document.getElementById('livemap') : null;
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 /** key -> {impl, mounted} */
 const tabs = new Map();
@@ -159,32 +158,8 @@ export function closeLiveMap(opts = {}) {
 
 export const isLiveMapOpen = () => isOpen;
 
-/** Keeps Tab / Shift+Tab inside the modal. */
-function trapFocus(e) {
-  const modal = q('.palette__modal');
-  if (!modal) return;
-  const items = [...modal.querySelectorAll(FOCUSABLE)].filter((n) => n.getClientRects().length > 0);
-  if (!items.length) return;
-  const first = items[0];
-  const last = items[items.length - 1];
-  const active = document.activeElement;
-  if (!modal.contains(active)) {
-    e.preventDefault();
-    first.focus();
-  } else if (e.shiftKey && active === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && active === last) {
-    e.preventDefault();
-    first.focus();
-  }
-}
-
 function onOpenKey(e) {
-  if (e.key === 'Tab') {
-    trapFocus(e);
-    return;
-  }
+  if (e.key === 'Tab') return; // focustrap.js
   if (e.key === 'Escape') {
     // A tall overlay on top (run summary) closes first, on its own.
     if (anyTallOpen()) return;

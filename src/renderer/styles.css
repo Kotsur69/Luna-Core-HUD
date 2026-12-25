@@ -955,6 +955,9 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 var(--glow-siz
 /* ---- Labeled field (theme / language) -------------------------------------- */
 
 .ui-field { display: flex; flex-direction: column; gap: 5px; }
+/* The `display` above beats the browser's [hidden]: without this every form
+   shows the fields that do not apply to it. */
+.ui-field[hidden] { display: none; }
 .ui-field + .ui-field { margin-top: 10px; }
 .ui-field__label {
   font-size: var(--fs-xs);
@@ -5472,6 +5475,7 @@ section.orchestra__planrun {
   gap: var(--space-2);
   font-size: var(--fs-xs);
 }
+.lw-run__decisions[hidden] { display: none; }
 .lw-run__decision {
   display: grid;
   gap: var(--space-1);
@@ -5484,6 +5488,7 @@ section.orchestra__planrun {
 /* Git station: fetch all + clone from URL (modules/git.js). */
 .git-tools { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-1); }
 .git-clone { display: flex; gap: var(--space-1); }
+.git-clone[hidden] { display: none; }
 .git-clone .mc-input { flex: 1 1 auto; min-width: 0; }
 /* Memory search box (modules/memorysearchview.js) and the reject reason picker. */
 .mem-search { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }

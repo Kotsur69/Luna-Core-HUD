@@ -15,11 +15,15 @@
 //
 // The recurrence comes from gcalrecur.js (validated integers only). Creates
 // are throttled like quick add's (1 s apart, 30 per 10 min).
+//
+// A changed due day counts from today on. Moving the start of a running series
+// would drop its past events, so that series ends yesterday and a new one takes
+// over (the two requests Google documents for "this and following events").
 // ============================================================================
 
 'use strict';
 
-const { billRule, firstOccurrence } = require('./gcalrecur');
+const { billRule, firstOccurrence, endSeries } = require('./gcalrecur');
 
 const TAG_KEY = 'lunacoreBill';
 const CAL_KEY_RE = /^[0-9a-f]{16}$/;
@@ -35,15 +39,23 @@ class BillCalError extends Error {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
-const todayOf = (ms) => {
-  const d = new Date(ms);
+/** The local day of `ms`, `shift` days later, as 'YYYY-MM-DD'. */
+const dayOf = (ms, shift = 0) => {
+  const now = new Date(ms);
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + shift);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
 /** The all-day draft gcal takes (already the shape missioncal.normalizeDraft makes). */
 function billDraft(bill, nowMs) {
-  const { start, end } = firstOccurrence(bill, todayOf(nowMs));
+  const { start, end } = firstOccurrence(bill, dayOf(nowMs));
   return { title: bill.name, start, end, allDay: true, location: '', category: null };
+}
+
+/** The draft that changes nothing about an event but its title. */
+function sameDatesDraft(raw, title) {
+  const at = (v) => (v && (v.date || v.dateTime)) || '';
+  return { title, start: at(raw.start), end: at(raw.end), allDay: Boolean(raw.start && raw.start.date), location: raw.location || '', category: null };
 }
 
 /** True when the shape of a dueDay / every / month / name change needs the event patched. */
@@ -99,6 +111,11 @@ function createBillCalendar({ gcal, store, file, now = Date.now, onSaved = () =>
     const bill = findBill(billId);
     if (!bill) throw new BillCalError('not-found');
     if (bill.calEvent) throw new BillCalError('already-added');
+    return { calEvent: await createSeries(bill, calKey) };
+  }
+
+  /** Makes the bill's repeating event and links it on the bill. @returns {Promise<{id,cal}>} */
+  async function createSeries(bill, calKey) {
     throttle();
     const opts = { recurrence: [billRule(bill)], tag: { [TAG_KEY]: bill.id } };
     let event;
@@ -111,19 +128,59 @@ function createBillCalendar({ gcal, store, file, now = Date.now, onSaved = () =>
     if (!event || !event.id) throw new BillCalError('maybe-created');
     const calEvent = { id: event.id, cal: calKey };
     setEvent(bill.id, calEvent);
-    return { calEvent };
+    return calEvent;
   }
 
-  /** Patches the event to the bill as it is now (due day, name, rule). */
-  async function update(bill) {
+  /**
+   * Brings the event in step with the bill as it is now.
+   * @param {object} bill
+   * @param {object} old the bill before the edit: a series only moves when its rule did
+   */
+  async function update(bill, old) {
     const raw = await ownedEvent(bill);
     if (!raw) {
       setEvent(bill.id, null); // deleted in Google: the bill may be added again
       return { gone: true };
     }
-    const draft = billDraft(bill, now());
-    await gcal.updateEvent(bill.calEvent.id, draft, [], { calendar: bill.calEvent.cal, recurrence: [billRule(bill)] });
+    const { id, cal: calendar } = bill.calEvent;
+    if (billRule(old) === billRule(bill)) {
+      await gcal.updateEvent(id, sameDatesDraft(raw, bill.name), [], { calendar });
+      return { gone: false };
+    }
+    const began = raw.start && raw.start.date;
+    if (typeof began !== 'string') throw new BillCalError('not-all-day'); // given a time of day in Google
+    if (began >= dayOf(now())) {
+      await gcal.updateEvent(id, billDraft(bill, now()), [], { calendar, recurrence: [billRule(bill)] });
+      return { gone: false };
+    }
+    // The new series first: if that fails, the bill keeps the event it had.
+    const created = await createSeries(bill, calendar);
+    const recurrence = endSeries(raw.recurrence, dayOf(now(), -1));
+    if (!recurrence) return { gone: false };
+    try {
+      await gcal.updateEvent(id, sameDatesDraft(raw, raw.summary || old.name), [], { calendar, recurrence });
+    } catch (err) {
+      await dropSeries(bill, created, { id, cal: calendar });
+      throw err;
+    }
     return { gone: false };
+  }
+
+  /**
+   * The old series could not be ended: with both, the bill would be in the
+   * calendar twice. The new one goes and the bill keeps the old. Not when the
+   * old one did end and only Google's answer got lost. When even that fails,
+   * the bill stays with the new series and the log says so.
+   */
+  async function dropSeries(bill, created, before) {
+    try {
+      const old = await gcal.eventByKey('GET', before.cal, before.id);
+      if (((old && old.recurrence) || []).some((rule) => /;UNTIL=/.test(rule))) return;
+      await gcal.eventByKey('DELETE', created.cal, created.id);
+      setEvent(bill.id, before);
+    } catch (err) {
+      console.error('[gcalbills] the old series still runs next to the new one:', (err && err.reason) || 'error', err && err.message);
+    }
   }
 
   async function remove(bill) {
@@ -140,7 +197,7 @@ function createBillCalendar({ gcal, store, file, now = Date.now, onSaved = () =>
       if (op === 'saveBill') {
         for (const b of after.bills) {
           const old = before.bills.find((x) => x.id === b.id);
-          if (b.calEvent && old && eventChanged(old, b)) await update(b);
+          if (b.calEvent && old && eventChanged(old, b)) await update(b, old);
         }
       } else if (op === 'deleteBill') {
         const gone = before.bills.filter((b) => b.calEvent && !after.bills.some((x) => x.id === b.id));

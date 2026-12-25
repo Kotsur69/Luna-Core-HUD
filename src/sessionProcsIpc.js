@@ -15,7 +15,7 @@
 //   sessionprocs:get          -> {ok, snapshot}  the latest snapshot, no poll
 //   sessionprocs:update       main -> renderer {at, sessions}, on change only
 // Only the main window's own webContents may subscribe (isTrustedSender); a
-// window that goes away loses its subscriptions. Subscriptions are counted
+// window that goes away or reloads loses its subscriptions. Subscriptions are counted
 // per window, so two views in one window keep polling until both leave, and
 // a runaway caller cannot hold more than MAX_SUBSCRIPTIONS_PER_SENDER.
 // ============================================================================
@@ -160,8 +160,8 @@ class SessionProcsHub {
  */
 function registerSessionProcsIpc({ ipcMain, hub, isTrustedSender }) {
   const trusted = (event) => typeof isTrustedSender === 'function' && isTrustedSender(event) === true;
-  // One 'destroyed' listener per window for its whole life, however often
-  // its views subscribe and leave.
+  // One set of listeners per window for its whole life, however often its
+  // views subscribe and leave.
   const watched = new Set();
   ipcMain.handle('sessionprocs:subscribe', (event) => {
     if (!trusted(event)) return { ok: false, reason: 'untrusted' };
@@ -173,6 +173,8 @@ function registerSessionProcsIpc({ ipcMain, hub, isTrustedSender }) {
     if (!ok) return { ok: false, reason: 'tooMany' };
     if (!watched.has(id)) {
       watched.add(id);
+      // A reloaded page never unsubscribed, and its new views subscribe anew.
+      sender.on('did-navigate', () => hub.drop(id));
       sender.once('destroyed', () => {
         watched.delete(id);
         hub.drop(id);

@@ -37,13 +37,13 @@ const pty = require('@lydell/node-pty');
 // JSONL transcript for real context-window usage. Read-only, zero tokens.
 const {
   detectTools,
-  detectApprovalPrompt,
-  detectSignalEdges,
   TranscriptWatcher,
   isLongTurn,
   encodeProjectDir,
 } = require('./observer');
 const { sessionTranscriptPath } = require('./observerPaths');
+// The tab <-> process seam: output scan state, late output, resize after exit.
+const { freshScan, scanOutput, connectOutput, disconnectOutput, resizePty } = require('./ptysession');
 // The same for an Antigravity (agy) tab, from agy's own transcript: files it
 // touches and an ESTIMATED context fill (agy logs no token counts).
 const { transcriptKindFor, conversationIdFromCommand } = require('./agytranscript');
@@ -245,7 +245,7 @@ const LUNA_SKILL_CACHE_MS = 30000;
 // Clickable file:line links in the terminal: resolve a renderer-supplied
 // candidate path against the session cwd (reject anything that escapes it),
 // then build the editor argv. Pure helpers, see src/editor.js's header.
-const { loadEditorConfig, resolveInRoot, buildEditorInvocation } = require('./editor');
+const { createEditorOpener } = require('./editorLaunch');
 // Usage limit counter (5h + week) - GET read from the CLI's OAuth endpoint.
 const { fetchUsage, UsageWatcher, nextUsageAnnounced } = require('./usage');
 // REMOTE_HOST_PLAN U1: the same read as a `usage` snapshot for the phone.
@@ -416,12 +416,6 @@ const DEFAULT_SHELL_ARGS = defaultShellArgs();
 // Default (fallback) session start directory - the user's home. The real cwd
 // is held by the mutable `activeCwd` below and changed by the project switcher.
 const START_CWD = os.homedir();
-
-// How much of a session's previous stdout chunk is prepended to the next one
-// before the sound/God-Mode trigger scan runs. Only has to comfortably exceed
-// the longest pattern in config/sound-triggers.json - it exists so a phrase
-// split across a PTY chunk boundary is still seen whole.
-const SCAN_TAIL_CHARS = 512;
 
 /**
  * Returns the path if it's an existing directory; otherwise the home directory.
@@ -2238,14 +2232,6 @@ function spawnInto(session, profile, launch = null) {
 
   session.cwd = cwd;
   session.profileId = profile.id;
-  // A restart starts a fresh terminal: the old tail must not leak into the new
-  // process's first scan (and this also initialises the field for any session
-  // object built before it existed).
-  session.scanTail = '';
-  // Same reasoning for the signal edges: a new process has printed nothing
-  // yet, so nothing is "still showing" from the old one. Leaving these latched
-  // would swallow the first real drop after a profile restart.
-  session.signalShowing = {};
 
   const proc = pty.spawn(DEFAULT_SHELL, DEFAULT_SHELL_ARGS, {
     name: 'xterm-256color',
@@ -2262,31 +2248,18 @@ function spawnInto(session, profile, launch = null) {
 
   // PASSIVE OBSERVER: this session's raw stdout -> renderer + tool detection.
   // Every event carries a sessionId, since the renderer keeps a separate buffer per tab.
-  proc.onData((data) => {
+  connectOutput(session, proc, (data) => {
     send('pty:data', { sessionId: session.id, data });
     statusBoard.activity(session.id);
     const tiles = detectTools(data);
     if (tiles.length > 0) send('metrics:tools', { sessionId: session.id, tiles });
 
-    const triggers = loadSoundTriggers();
+    const { approval, signals } = scanOutput(session, data, loadSoundTriggers());
 
-    // The PTY hands us stdout in arbitrary chunks, so a phrase we are looking
-    // for ("API Error: Connection lost mid-response") can straddle a chunk
-    // boundary and match neither half. Scanning `tail + chunk` closes that
-    // gap. The tail is a fixed-size window of this session's own recent
-    // stdout; SCAN_TAIL_CHARS only has to exceed the longest pattern, and it
-    // is kept raw (not ANSI-stripped) because detectApprovalPrompt strips
-    // before matching anyway.
-    const scan = session.scanTail + data;
-    session.scanTail = scan.slice(-SCAN_TAIL_CHARS);
-
-    // §4.2: fire voice.needYou once per prompt APPEARANCE, not once per stdout
-    // chunk - a TUI redraw repeats the same text while Mati is still reading
-    // it. approvalShowing clears on this session's next input (see registerIpc).
-    // Also a God Mode v2 signal: a worker on a prompt is stalled (slice 4),
-    // which is why the scan no longer waits on the sound engine being up.
-    if (!session.approvalShowing && detectApprovalPrompt(scan, triggers.approvalPrompt)) {
-      session.approvalShowing = true;
+    // §4.2: fire voice.needYou once per prompt APPEARANCE. Also a God Mode v2
+    // signal: a worker on a prompt is stalled (slice 4), which is why the scan
+    // does not wait on the sound engine being up.
+    if (approval) {
       statusBoard.approval(session.id);
       if (orchestraRuns.ownsSession(session.id)) {
         const { rule, example } = approvalRuleFor(session);
@@ -2298,40 +2271,8 @@ function spawnInto(session, profile, launch = null) {
       }
     }
 
-    // God Mode: same generic matcher as the approval-prompt
-    // scan above, two sibling config categories instead of a new detection
-    // mechanism - and, like that scan, fired once per APPEARANCE rather than
-    // once per matching chunk.
-    //
-    // These two used to fire on every chunk, on the theory that the renderer
-    // de-duplicates anyway. It does, but only on a timer, and a timer cannot
-    // tell a repaint from a relapse: the TUI redraws the whole viewport
-    // continuously, so one dropped connection kept signalling for as long as
-    // the error line sat in the scan window - minutes after the session had
-    // recovered. Once the renderer's silence window lapsed, that ghost typed
-    // "continue" into a terminal that was working fine, and each ghost also
-    // spent one of the real retries belonging to the session that had actually
-    // stalled. Both halves of "sometimes it types in the wrong window, and the
-    // stuck one gets nothing" were this.
-    //
-    // detectSignalEdges keeps the presence flags per session, so a category
-    // re-arms only when its text scrolls out - the session having produced
-    // that much new output is the evidence that the next match is a new event.
-    const edges = detectSignalEdges(
-      scan,
-      // usageLimit ONLY. connectionError used to be scanned here too, and that
-      // was the "continue appeared out of nowhere" bug: this matcher sees raw
-      // stdout and has no idea WHO printed the phrase, so a config dump, a grep
-      // hit, a code comment or Claude simply writing "API Error: Connection lost
-      // mid-response" in a reply all read as a live drop and got a "continue"
-      // typed into a perfectly healthy session. A drop is now taken from the
-      // transcript instead (TranscriptWatcher's onApiError below), which is the
-      // CLI's own record of what happened and cannot be faked by rendered text.
-      { usageLimit: triggers.usageLimit },
-      session.signalShowing,
-    );
-    session.signalShowing = edges.showing;
-    for (const type of edges.fire) {
+    // The usage-limit phrase on screen, for the renderer (autoproceed.js).
+    for (const type of signals) {
       send('godmode:signal', { sessionId: session.id, type });
     }
   });
@@ -2727,17 +2668,8 @@ function createSession(opts = {}) {
     // pinned. Set by spawnInto, which owns the start command.
     transcriptId: null,
     alive: false,
-    // §4.2: true while an approval-prompt match is still on screen for this
-    // session, so a TUI redraw repeating the same text doesn't replay the
-    // sound on every stdout chunk. Cleared on the session's next input.
-    approvalShowing: false,
-    // Tail of this session's recent stdout, so a trigger phrase split across
-    // two PTY chunks still matches. See the scan in spawnInto's onData.
-    scanTail: '',
-    // Which godmode:signal categories are currently showing in that tail, so
-    // each one is announced when it appears rather than on every repaint that
-    // still carries it. See detectSignalEdges (observer.js).
-    signalShowing: {},
+    // What the output scan remembers of the running process (src/ptysession.js).
+    ...freshScan(),
   };
 
   sessions.set(session.id, session);
@@ -2761,6 +2693,7 @@ function teardownSession(session) {
     session.gitWatcher.stop();
     session.gitWatcher = null;
   }
+  disconnectOutput(session); // its late output must not reach the next process's terminal
   if (session.proc) {
     const old = session.proc;
     session.proc = null; // detach, so onExit ignores it
@@ -3375,7 +3308,7 @@ function registerIpc() {
     const session = resolveSession(size.sessionId);
     if (!session) return;
     session.size = { cols, rows };
-    if (session.proc) session.proc.resize(cols, rows);
+    resizePty(session.proc, cols, rows);
   });
 
   // ---- Tabs (multi-session) ----------------------------------------------
@@ -4753,52 +4686,13 @@ function registerIpc() {
   // update:open-releases above, this handler DOES take a renderer-supplied
   // string - so the §D4a compensating control applies (see src/editor.js):
   // the candidate is resolved against THIS session's own cwd and rejected if
-  // it escapes it, then the editor is spawned with an args array + shell:false
-  // (the raw string never reaches a shell). Zero tokens: no PTY write, no
-  // network - just a detached child process.
-  ipcMain.handle('editor:open', (_event, payload) => {
-    const { sessionId, file, line, col } = payload || {};
-    const session =
-      typeof sessionId === 'string' && sessions.has(sessionId) ? sessions.get(sessionId) : null;
-    if (!session) return { ok: false, reason: 'noSession' };
-
-    const abs = resolveInRoot(session.cwd, typeof file === 'string' ? file : '');
-    if (!abs) return { ok: false, reason: 'badPath' };
-
-    const lineNum = Number.isFinite(line) && line > 0 ? Math.floor(line) : 1;
-    const colNum = Number.isFinite(col) && col > 0 ? Math.floor(col) : null;
-
-    const inv = buildEditorInvocation(loadEditorConfig(), { file: abs, line: lineNum, col: colNum });
-    if (!inv) return { ok: false, reason: 'noEditor' };
-
-    // VS Code ships as `code.cmd` on Windows; a bare "code" with shell:false
-    // resolves via CreateProcess, which appends ".exe" but never ".cmd". So on
-    // win32, for a bare (no-extension, non-absolute) command, try the ".cmd"
-    // form first and fall back to the bare name on ENOENT (covers e.g. an .exe
-    // editor on PATH).
-    const wantsCmdSuffix =
-      IS_WINDOWS && !path.isAbsolute(inv.cmd) && !path.extname(inv.cmd);
-    const opts = { cwd: session.cwd, shell: false, detached: true, stdio: 'ignore', windowsHide: true };
-
-    const launch = (cmd, allowRetry) => {
-      try {
-        const child = spawn(cmd, inv.args, opts);
-        child.on('error', (err) => {
-          if (allowRetry && err && err.code === 'ENOENT') {
-            launch(inv.cmd, false);
-          } else {
-            console.error('[editor:open] spawn failed:', err && err.message);
-          }
-        });
-        child.unref();
-      } catch (err) {
-        console.error('[editor:open] spawn threw:', err && err.message);
-      }
-    };
-    launch(wantsCmdSuffix ? inv.cmd + '.cmd' : inv.cmd, wantsCmdSuffix);
-
-    return { ok: true };
+  // it escapes it. src/editorLaunch.js starts the editor. Zero tokens: no PTY
+  // write, no network - just a detached child process.
+  const openFileLink = createEditorOpener({
+    cwdOf: (id) => (sessions.has(id) ? sessions.get(id).cwd : null),
+    reveal: (file) => shell.showItemInFolder(file),
   });
+  ipcMain.handle('editor:open', (_event, payload) => openFileLink(payload));
 
   // Themes: list of available themes (CSS tokens + xterm colors).
   ipcMain.handle('themes:list', () => loadThemes());
@@ -4933,12 +4827,12 @@ function registerIpc() {
   });
 
   // Usage limits: forced read (refresh button). When disabled - return an
-  // 'off' state; when the watcher is running - refresh it (it will emit
-  // usage:update), and separately return a fresh read for the call itself.
+  // 'off' state; when the watcher is running - its one read is both emitted
+  // (usage:update) and the answer (null when it failed: the tile then keeps
+  // what it shows). A second request here only fed the endpoint's rate limit.
   ipcMain.handle('usage:refresh', async () => {
     if (!ENABLE_USAGE_METER) return { error: 'off' };
-    if (usageWatcher) usageWatcher.refresh();
-    return fetchUsage();
+    return usageWatcher ? usageWatcher.refresh() : fetchUsage();
   });
 
   // ---- D5: updates ------------------------------------------------------
@@ -5226,14 +5120,6 @@ app.whenReady().then(() => {
   // earlier it starts, the better the odds the cache is ready before the
   // skills widget asks for it.
   loadSkills();
-
-  app.on('activate', () => {
-    // macOS: recreate the window after a Dock click, if all were closed.
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-      if (sessions.size === 0) startActiveProfile();
-    }
-  });
 });
 
 /**
@@ -5283,6 +5169,10 @@ app.on('before-quit', () => {
   stopSystemWidgets();
 });
 
+// Closing the last window ends LunaCore on every platform, macOS included.
+// Everything below is a shutdown: an app that stayed in the Dock after it could
+// only open a window with no usage, ports, telemetry, sound or to-do tools
+// behind it. The next start brings all of that back.
 app.on('window-all-closed', () => {
   // Every tab has its own process and its own watcher - clean up all of them.
   for (const session of sessions.values()) {
@@ -5334,5 +5224,5 @@ app.on('window-all-closed', () => {
   // Best-effort: never blocks shutdown, and only ever stops a CCR gateway
   // this process started itself (src/ccrcontrol.js).
   ccrControl.shutdown();
-  if (process.platform !== 'darwin') app.quit();
+  app.quit();
 });

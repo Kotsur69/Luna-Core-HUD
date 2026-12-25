@@ -108,13 +108,19 @@ function readStoredList(projectId, { file: path = file() } = {}) {
 /**
  * Writes one project's list, leaving every other project's list in the store
  * untouched (read-modify-write - fine at pin-board scale). Refused when the
- * file is unreadable: the other lists could not be carried over.
+ * file is unreadable (the other lists could not be carried over) and when the
+ * list is over MAX_ITEMS: cutting it would lose the last cards without a word,
+ * and the sync would then delete them on every PC.
  * @param {string|null|undefined} projectId
  * @param {unknown} list
  * @returns {boolean} whether the write succeeded
  */
 function writeTodos(projectId, list, { file: path = file() } = {}) {
   if (!Array.isArray(list)) return false;
+  if (list.length > MAX_ITEMS && list.filter(normalizeTodo).length > MAX_ITEMS) {
+    console.error(`[todo] not saved: over the limit of ${MAX_ITEMS} cards`);
+    return false;
+  }
   try {
     const store = { ...loadStore(path), [keyFor(projectId)]: normalizeTodos(list) };
     if (path === file()) paths.ensureUserDir();

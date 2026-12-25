@@ -17,6 +17,7 @@
 
 import { t } from './util.js';
 import { onLangChange } from './bus.js';
+import { keepFocus } from './keepfocus.js';
 
 let els = null;
 let view = { encryption: true, accounts: [] };
@@ -48,6 +49,7 @@ function button(textKey, onClick, titleKey) {
   b.type = 'button';
   b.className = 'termcustom__reset';
   b.textContent = t(textKey);
+  b.dataset.action = textKey;
   if (titleKey) b.title = t(titleKey);
   b.addEventListener('click', onClick);
   return b;
@@ -183,6 +185,7 @@ function reserveInputs(a) {
     input.inputMode = 'numeric';
     input.className = 'profile-select claude-account-reserve__input';
     input.value = reserveValue(a, field);
+    input.dataset.focusKey = `${a.id}:${field}`;
     input.addEventListener('input', () => reserveDrafts.set(`${a.id}:${field}`, input.value));
     // 'change' fires on Enter and on blur - one save per edit, not per key.
     input.addEventListener('change', () => {
@@ -204,6 +207,7 @@ function renameEditor(a) {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.value = editDraft;
+  input.dataset.focusKey = `${a.id}:name`;
   input.setAttribute('aria-label', t('accounts.label'));
   const cancel = () => {
     editingId = null;
@@ -220,18 +224,27 @@ function renameEditor(a) {
       cancel();
     }
   });
-  // Focus once the row is in the DOM (render() appends it right after).
-  const selectAll = editJustOpened;
-  editJustOpened = false;
-  queueMicrotask(() => {
-    input.focus();
-    if (selectAll) input.select();
-  });
+  // Only when the editor opens, once the row is in the DOM (render() appends it
+  // right after). Later rebuilds must not pull the focus out of another box.
+  if (editJustOpened) {
+    editJustOpened = false;
+    queueMicrotask(() => {
+      input.focus();
+      input.select();
+    });
+  }
   return [
     input,
     button('accounts.save', () => saveRename(a.id, input.value)),
     button('accounts.cancel', cancel),
   ];
+}
+
+/** The row's buttons, told apart across a rebuild (keepfocus.js). */
+function keyedRow(a, index) {
+  const li = renderRow(a, index);
+  for (const b of li.querySelectorAll('button')) b.dataset.focusKey = `${a.id}:${b.dataset.action}`;
+  return li;
 }
 
 function renderRow(a, index) {
@@ -305,7 +318,7 @@ function actionsCell(a, index) {
 
 function render() {
   if (!els) return;
-  els.list.replaceChildren(...view.accounts.map(renderRow));
+  keepFocus(els.list, () => els.list.replaceChildren(...view.accounts.map(keyedRow)));
   els.empty.hidden = view.accounts.length > 0;
   els.noEncryption.hidden = view.encryption !== false;
   els.status.hidden = !note;
@@ -315,15 +328,27 @@ function render() {
   }
 }
 
-async function refresh() {
-  if (!els) return;
+async function readView() {
   try {
     const next = await window.lunacore.listClaudeAccounts();
     if (next && Array.isArray(next.accounts)) view = next;
   } catch {
     note = { key: 'accounts.loadFailed', fail: true };
   }
+}
+
+async function refresh() {
+  if (!els) return;
+  await readView();
   render();
+}
+
+/** The minute timer: draws only when the answer is a different one. */
+async function refreshIfChanged() {
+  if (!els) return;
+  const drawn = JSON.stringify([view, note]);
+  await readView();
+  if (JSON.stringify([view, note]) !== drawn) render();
 }
 
 const ADD_ERRORS = {
@@ -382,8 +407,8 @@ export function mountClaudeAccountSettings(root) {
   });
   const offChanged = window.lunacore.onClaudeAccountsChanged(refresh);
   const offLang = onLangChange(render);
-  // A cooldown ends on its own; repaint once a minute while Settings is open.
-  const timer = setInterval(refresh, 60 * 1000);
+  // A cooldown ends on its own; look once a minute while Settings is open.
+  const timer = setInterval(refreshIfChanged, 60 * 1000);
   refresh();
 
   return () => {

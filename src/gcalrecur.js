@@ -3,7 +3,8 @@
 // ----------------------------------------------------------------------------
 // The only place a recurrence string is made. It is built from validated
 // integers alone - never from text - so nothing a bill name or a synced row
-// carries can end up inside an RRULE.
+// carries can end up inside an RRULE. endSeries() adds an end to a rule Google
+// sent, and that goes back to the same event only.
 //
 // A due day past the 28th is clamped to the month's end the way the budget
 // does it: BYMONTHDAY lists 28..day and BYSETPOS=-1 picks the last one that
@@ -64,4 +65,21 @@ function billRule(bill) {
   return bill.every === 'year' ? yearlyRule(bill.month, bill.dueDay) : monthlyRule(bill.dueDay);
 }
 
-module.exports = { monthlyRule, yearlyRule, billRule, firstOccurrence };
+/**
+ * An all-day series' own recurrence lines (as Google sent them) with an end:
+ * its last event is on `lastDay` ('YYYY-MM-DD') at the latest. Null when there
+ * is nothing to end: no plain RRULE, or one that already has an end. The other
+ * lines (days deleted by hand) stay.
+ * @param {unknown} lines
+ * @param {string} lastDay
+ * @returns {string[]|null}
+ */
+function endSeries(lines, lastDay) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(lastDay)) throw new Error('bad day');
+  if (!Array.isArray(lines) || !lines.every((l) => typeof l === 'string')) return null;
+  const open = (line) => /^RRULE:[A-Z0-9=;,+-]+$/.test(line) && !/[:;](UNTIL|COUNT)=/.test(line);
+  if (!lines.some(open)) return null;
+  return lines.map((line) => (open(line) ? `${line};UNTIL=${lastDay.replace(/-/g, '')}` : line));
+}
+
+module.exports = { monthlyRule, yearlyRule, billRule, firstOccurrence, endSeries };

@@ -63,9 +63,11 @@ export function resumeBanner(plan, { disabled, onResume, onCancel }) {
   line.setAttribute('role', 'status');
   box.append(line);
   if (Number.isFinite(i.resumeAt)) {
+    // From here on the headline never changes again ("0 s").
+    const endsAt = Math.max(i.resumeAt, Number.isFinite(i.resetAt) ? i.resetAt : 0);
     const timer = setInterval(() => {
-      if (!line.isConnected) clearInterval(timer);
-      else line.textContent = head();
+      if (line.isConnected) line.textContent = head();
+      if (!line.isConnected || Date.now() >= endsAt) clearInterval(timer);
     }, COUNTDOWN_TICK_MS);
   }
   const resumeBtn = el('button', 'pad-send', t('orch.interrupted.resumeNow'));

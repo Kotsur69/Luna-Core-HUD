@@ -28,6 +28,9 @@ const REFRESH_MS = 120000;
 // null = nothing loaded yet.
 let rows = null;
 let loading = false;
+// The last load or scan got no answer: not the same as an empty list. Rows
+// from an earlier load stay on screen.
+let loadFailed = false;
 
 // Paths currently mid-fetch, so the button can say so and refuse a second one.
 const fetching = new Set();
@@ -126,8 +129,9 @@ function render() {
   const snap = beginListUpdate(els.list);
 
   if (!rows) {
-    els.empty.textContent = loading ? t('git.loading') : t('git.idle');
+    els.empty.textContent = t(loading ? 'git.loading' : loadFailed ? 'git.loadFailed' : 'git.idle');
     els.empty.style.display = '';
+    els.scan.style.display = loadFailed ? 'none' : '';
     els.list.innerHTML = '';
     endListUpdate(els.list, snap);
     return;
@@ -137,12 +141,12 @@ function render() {
   for (const r of rows) els.list.appendChild(makeRow(r));
   endListUpdate(els.list, snap);
 
-  const note = rows.length ? '' : t('git.empty');
+  const note = loadFailed ? t('git.loadFailed') : rows.length ? '' : t('git.empty');
   els.empty.textContent = note;
   els.empty.style.display = note ? '' : 'none';
   // The scan button is an onboarding step, not a permanent control: once the
   // list exists, hunting the disk for more repos is a rare thing to want.
-  els.scan.style.display = rows.length ? 'none' : '';
+  els.scan.style.display = rows.length || loadFailed ? 'none' : '';
 }
 
 async function load() {
@@ -150,10 +154,11 @@ async function load() {
   loading = true;
   render();
   try {
-    rows = await window.lunacore.getRepos();
-    if (!Array.isArray(rows)) rows = [];
+    const answer = await window.lunacore.getRepos();
+    loadFailed = !Array.isArray(answer);
+    if (!loadFailed) rows = answer;
   } catch {
-    rows = [];
+    loadFailed = true;
   } finally {
     loading = false;
     render();
@@ -262,7 +267,13 @@ defineWidget({
 
     els.scan.addEventListener('click', async () => {
       pulse(els.scan);
-      await window.lunacore.scanRepos();
+      try {
+        await window.lunacore.scanRepos();
+      } catch {
+        loadFailed = true;
+        render();
+        return;
+      }
       rows = null;
       load();
     });

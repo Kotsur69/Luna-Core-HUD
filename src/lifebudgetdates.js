@@ -84,14 +84,19 @@ function periodFor(payday, startMonth, nowMs) {
   return { start, end, today, startMonth: sm, endMonth, daysTotal, daysElapsed, daysLeft, isCurrent, isPast };
 }
 
-/** The calendar month in which a bill falls due inside the period, or null. */
-function billMonth(bill, _payday, period) {
-  // Judge by the real (clamped) due date, not the raw day numbers: with payday
-  // 31 a due day 30 still falls inside a period that starts Apr 30.
-  const first = dueDateIn(period.startMonth, bill.dueDay);
-  const month = first >= period.start && first <= period.end ? period.startMonth : period.endMonth;
-  if (bill.every === 'year' && Number(month.split('-')[1]) !== bill.month) return null;
-  return month;
+/**
+ * The calendar months whose due date falls inside the period: normally one.
+ * Judged by the real (clamped) due date, not the raw day numbers: with payday
+ * 31 a due day 30 falls inside the period that starts Apr 30. Around short
+ * months a payday of 29-31 gives a period two due dates (Feb 28 and Mar 30)
+ * and the one next to it none, so each due date counts exactly once.
+ */
+function billMonths(bill, period) {
+  return [period.startMonth, period.endMonth].filter((month) => {
+    if (bill.every === 'year' && Number(month.split('-')[1]) !== bill.month) return false;
+    const due = dueDateIn(month, bill.dueDay);
+    return due >= period.start && due <= period.end;
+  });
 }
 
 /** Category id an expense counts under; unknown ids land in 'other'. */
@@ -112,7 +117,7 @@ module.exports = {
   dayDiff,
   addDays,
   periodFor,
-  billMonth,
+  billMonths,
   sumBy,
   categoryOf,
 };

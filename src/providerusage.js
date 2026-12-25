@@ -74,7 +74,8 @@ function httpsRequest({ method = 'GET', host, pathname, headers = {}, body = nul
 
 const DEFAULT_DEPS = {
   request: httpsRequest,
-  readFile: (p) => fs.readFileSync(p, 'utf8'),
+  // Off the main thread: the Codex fallback goes through up to a week of logs.
+  readFile: (p) => fs.promises.readFile(p, 'utf8'),
   readdir: (p) => fs.readdirSync(p),
   homedir: () => os.homedir(),
   now: () => Date.now(),
@@ -158,7 +159,8 @@ const notAvailable = (profile, reason, now) => result(profile, 'unsupported', []
 async function fetchCodex(profile, deps) {
   const now = deps.now();
   const home = path.join(deps.homedir(), '.codex');
-  const auth = safeJson((() => { try { return deps.readFile(path.join(home, 'auth.json')); } catch { return ''; } })());
+  let auth = null;
+  try { auth = safeJson(await deps.readFile(path.join(home, 'auth.json'))); } catch { auth = null; }
   const tokens = auth && auth.tokens;
   let loginExpired = false;
   if (tokens && tokens.access_token) {
@@ -176,7 +178,7 @@ async function fetchCodex(profile, deps) {
     loginExpired = res.status === 401 || res.status === 403;
   }
   const expiredNote = loginExpired ? CODEX_LOGIN_EXPIRED : null;
-  const fromLog = latestCodexRollout(home, deps);
+  const fromLog = await latestCodexRollout(home, deps);
   // A window whose reset has passed since the log was written says nothing
   // about now: drop it rather than show an old percentage as current.
   const current = fromLog ? fromLog.limits.filter((l) => !l.resetsAt || Date.parse(l.resetsAt) > now) : [];
@@ -188,7 +190,7 @@ async function fetchCodex(profile, deps) {
 }
 
 /** Newest rollout file under ~/.codex/sessions/YYYY/MM/DD with rate limits. */
-function latestCodexRollout(home, deps) {
+async function latestCodexRollout(home, deps) {
   const list = (p) => { try { return deps.readdir(p).sort().reverse(); } catch { return []; } };
   const root = path.join(home, 'sessions');
   const days = [];
@@ -205,7 +207,7 @@ function latestCodexRollout(home, deps) {
   for (const day of days) {
     for (const file of list(day).filter((f) => f.endsWith('.jsonl'))) {
       let text = '';
-      try { text = deps.readFile(path.join(day, file)); } catch { continue; }
+      try { text = await deps.readFile(path.join(day, file)); } catch { continue; }
       const hit = parse.latestCodexRateLimits(text);
       if (hit) return hit;
     }
@@ -270,7 +272,7 @@ async function fetchGemini(profile, deps) {
     return notAvailable(profile, 'Gemini API keys expose no quota endpoint', now);
   }
   let creds = null;
-  try { creds = safeJson(deps.readFile(path.join(deps.homedir(), '.gemini', 'oauth_creds.json'))); } catch { creds = null; }
+  try { creds = safeJson(await deps.readFile(path.join(deps.homedir(), '.gemini', 'oauth_creds.json'))); } catch { creds = null; }
   if (!creds || !creds.access_token) return notAvailable(profile, 'No Google login cached by gemini', now);
   if (typeof creds.expiry_date === 'number' && creds.expiry_date <= now) {
     return notAvailable(profile, 'Google login expired - run gemini once to refresh it', now);

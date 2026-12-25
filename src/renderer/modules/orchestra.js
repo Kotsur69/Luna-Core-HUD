@@ -48,6 +48,7 @@ import { resumeBanner, pauseRow } from './orchestraResumeBanner.js';
 import { isRunFinished } from './orchestraFinished.js';
 import { finishedPanel, backToSummaryRow } from './orchestraFinishedView.js';
 import { mountBoardWeb } from './orchestraLiveWeb.js';
+import { keepFocus } from './keepfocus.js';
 // Guarded: node tests import the to-do widget chain without a document.
 const overlay = typeof document !== 'undefined' ? document.getElementById('orchestra') : null;
 const q = (sel) => (overlay ? overlay.querySelector(sel) : null);
@@ -235,6 +236,7 @@ function startOptions() {
   if (startOpts.when === 'time') {
     const time = el('input', 'orchestra__time');
     time.type = 'time';
+    time.dataset.focusKey = 'start-time';
     time.value = startOpts.time;
     time.disabled = phase !== 'idle';
     time.addEventListener('change', () => {
@@ -460,6 +462,7 @@ function pkgCard(pkg) {
   }
 
   const prompt = el('textarea', 'orchestra__prompt');
+  prompt.dataset.focusKey = `prompt:${pkg.id}`;
   prompt.spellcheck = false;
   prompt.value = drafts.has(draftKey(pkg.id)) ? drafts.get(draftKey(pkg.id)) : pkg.prompt;
   prompt.readOnly = !canLaunch(pkg);
@@ -758,8 +761,12 @@ async function cancelPlanWait() {
   if (isOpen) render();
 }
 
+/** Redraws the board; main pushes a new view every few seconds, also while a prompt is being edited. */
 function render() {
-  if (!body) return;
+  if (body) keepFocus(body, paintBoard);
+}
+
+function paintBoard() {
   const active = document.activeElement;
   const chipFocused = !!(active && active.closest && active.closest('.orchestra-runs') && body.contains(active));
   body.replaceChildren();
@@ -1115,6 +1122,8 @@ export async function openOrchestra(projectId) {
     overlay.hidden = false;
     // Focus, so Escape reaches the overlay instead of the terminal.
     overlay.focus();
+    // The last known state until main answers below: closing emptied the board.
+    render();
     if (boardWeb) boardWeb.opened();
   }
   if (phase === 'idle') {
@@ -1140,7 +1149,9 @@ function closeOrchestra() {
   if (abortRevealTimer) clearTimeout(abortRevealTimer);
   abortRevealTimer = null;
   if (boardWeb) boardWeb.closed();
-  closeWithExit(overlay);
+  // Emptied once it is off screen: its counters (elapsed time, countdowns) stop
+  // as soon as their line leaves the page.
+  closeWithExit(overlay, { done: () => body && body.replaceChildren() });
   term.focus();
 }
 
