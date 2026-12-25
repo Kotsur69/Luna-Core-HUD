@@ -275,10 +275,11 @@ function markConflicts(dir, project, pairs, { log = null } = {}) {
  * @param {string} dir
  * @param {{a: string, b: string, keep: 'a'|'b'|'both'}} choice a and b are keys, as listed
  * @param {string} today YYYY-MM-DD
- * @param {{log?: {add: Function}}} [opts]
+ * @param {{log?: {add: Function}, vectorOf?: Function|null, label?: string}} [opts] label = a note for the end of
+ *   the source of a winner this confirms ("who approved it", when it was not the user: src/memoryjudge.js)
  * @returns {{ok: true, kept: string[], superseded?: string}|{ok: false, reason: string}}
  */
-function resolveConflict(dir, { a, b, keep }, today, { log = null, vectorOf = null } = {}) {
+function resolveConflict(dir, { a, b, keep }, today, { log = null, vectorOf = null, label = '' } = {}) {
   if (!splitKey(a) || !splitKey(b) || a === b) return { ok: false, reason: 'bad-key' };
   if (!KEEP.includes(keep)) return { ok: false, reason: 'bad-keep' };
   const { records } = scan(dir);
@@ -297,7 +298,7 @@ function resolveConflict(dir, { a, b, keep }, today, { log = null, vectorOf = nu
   writeRecord(dir, {
     ...winner,
     confidence: 'confirmed',
-    ...(winner.confidence === 'confirmed' ? {} : { last_verified: today }),
+    ...(winner.confidence === 'confirmed' ? {} : { last_verified: today, ...(label ? { source: withNote(winner.source, label) } : {}) }),
     supersedes: union(winner.supersedes, loser.id),
     conflicts: without(winner.conflicts, loser.id),
   });
@@ -389,10 +390,10 @@ function bestScore(records) {
  * @param {{a: string, b: string, title: unknown, body: unknown}} merge a and b are keys, as listed;
  *   title and body are the edit form's text, checked by checkRecord like any record
  * @param {string} today YYYY-MM-DD
- * @param {{log?: {add: Function}}} [opts]
+ * @param {{log?: {add: Function}, vectorOf?: Function|null, by?: 'hand'|'Opus'}} [opts] by = who wrote it, kept in its source
  * @returns {{ok: true, key: string, superseded: string[]}|{ok: false, reason: string}}
  */
-function mergePair(dir, { a, b, title, body }, today, { log = null, vectorOf = null } = {}) {
+function mergePair(dir, { a, b, title, body }, today, { log = null, vectorOf = null, by = 'hand' } = {}) {
   if (!splitKey(a) || !splitKey(b) || a === b) return { ok: false, reason: 'bad-key' };
   const { records } = scan(dir);
   if (!findPairs(records, vectorOf).some((p) => p.id === pairId(a, b))) return { ok: false, reason: 'not-conflict' };
@@ -412,7 +413,7 @@ function mergePair(dir, { a, b, title, body }, today, { log = null, vectorOf = n
     created: today,
     last_verified: today,
     // Text drawn from a session that read web or MCP content keeps saying so (auto-accept and review read it).
-    source: withNote(`merged by hand from ${ra.id} and ${rb.id}`, outsideNote(Math.max(sourceNotes(ra.source).outside, sourceNotes(rb.source).outside))),
+    source: withNote(`merged by ${by} from ${ra.id} and ${rb.id}`, outsideNote(Math.max(sourceNotes(ra.source).outside, sourceNotes(rb.source).outside))),
     confidence: 'confirmed',
     ...bestScore([ra, rb]),
     supersedes: [ra.id, rb.id],

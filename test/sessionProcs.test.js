@@ -296,11 +296,14 @@ function fakeIpc() {
   const makeSender = (id) => {
     const sent = [];
     const onceHandlers = new Map();
+    const onHandlers = new Map();
     return {
       id, sent, onceHandlers,
       send: (channel, payload) => sent.push([channel, payload]),
       isDestroyed: () => false,
       once: (name, fn) => onceHandlers.set(name, fn),
+      on: (name, fn) => onHandlers.set(name, fn),
+      onHandlers,
     };
   };
   return { handlers, ipcMain, makeSender };
@@ -346,6 +349,24 @@ test('IPC: a window that shows and hides its view many times gets one destroyed 
   }
   assert.equal(listeners, 1);
   assert.equal(hub.timer, null);
+});
+
+test('IPC: a reloaded page loses its subscriptions: they cannot pile up and poll for nobody', async () => {
+  const { hub } = makeHub();
+  const { handlers, ipcMain, makeSender } = fakeIpc();
+  const sender = makeSender(1);
+  registerSessionProcsIpc({ ipcMain, hub, isTrustedSender: () => true });
+  // Ctrl+R with the view open: the page never gets to unsubscribe.
+  for (let i = 0; i < MAX_SUBSCRIPTIONS_PER_SENDER + 2; i++) {
+    assert.equal(handlers.get('sessionprocs:subscribe')({ sender }).ok, true, `reload ${i}`);
+    await flush();
+    sender.onHandlers.get('did-navigate')();
+    assert.equal(hub.timer, null, 'nothing is polled for a page that is gone');
+  }
+  handlers.get('sessionprocs:subscribe')({ sender });
+  await flush();
+  handlers.get('sessionprocs:unsubscribe')({ sender });
+  assert.equal(hub.timer, null, 'the new page hides the view: polling ends');
 });
 
 test('IPC: an unset trust check refuses everything', () => {

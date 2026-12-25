@@ -13,9 +13,16 @@
 //   finish                status done / refused / failed + result
 //
 // Realtime only triggers a read, it never carries the row we act on. While
-// the realtime socket is down, a poll every 3 s does the same read. Rows are
-// untrusted input: the verifier and the handler see a cleaned copy, a refusal
-// is logged with the reason only (never the payload).
+// the realtime socket is down, a poll every 3 s does the same read; a socket
+// can also die without a status, so a read every 30 s runs either way. Rows
+// are untrusted input: the verifier and the handler see a cleaned copy, a
+// refusal is logged with the reason only (never the payload).
+//
+// Rows wait in lanes (laneOf): one per family (news.*, godmode.*, ...) and one
+// per chat. Inside a lane they run one at a time, in the order they were
+// written, so a stop never passes the message before it. The lanes run side by
+// side: a three-minute news scan must not hold up an approval, which expires
+// after 90 s.
 //
 // What the host writes back is scrubbed of secrets (src/hostscrub.js), and a
 // finished `chat.*` row loses its payload (prompts, texts): the phone has its
@@ -27,6 +34,8 @@
 const { scrubDeep } = require('./hostscrub');
 
 const POLL_MS = 3000;
+/** The read that runs even while realtime looks fine: three of them fit in a command's 90 s. */
+const SAFETY_POLL_MS = 30000;
 const LIVE_DEBOUNCE_MS = 200;
 /** Rows read per round; the rest come with the next read. */
 const BATCH = 20;
@@ -62,6 +71,24 @@ function cleanRow(row) {
   return { id: row.id, host: row.host, kind: row.kind, payload: row.payload, nonce: row.nonce, expiresAt, sig: row.sig, grant };
 }
 
+/**
+ * The queue a raw (unchecked) row waits in. An approval names no chat and has
+ * nothing to wait for, so it gets a lane of its own.
+ */
+function laneOf(raw) {
+  const kind = typeof raw.kind === 'string' && KIND_RE.test(raw.kind) ? raw.kind : '';
+  if (kind === 'chat.approve') return kind;
+  const sessionId = isObject(raw.payload) ? raw.payload.sessionId : null;
+  if (kind.startsWith('chat.') && typeof sessionId === 'string' && UUID_RE.test(sessionId)) return `chat:${sessionId}`;
+  return kind.split('.')[0];
+}
+
+/** Ids for a PostgREST `not in` filter, or null. Only UUIDs go in. */
+function idList(ids) {
+  const safe = [...ids].filter((id) => UUID_RE.test(id));
+  return safe.length ? `(${safe.join(',')})` : null;
+}
+
 /** A handler's answer -> a result that fits the column. */
 function fitResult(value) {
   const result = isObject(value) ? value : { value: value === undefined ? null : value };
@@ -93,12 +120,16 @@ function createHostCommands({
   let channel = null;
   let pollTimer = null;
   let liveTimer = null;
-  let running = null; // the read in flight
+  let reading = null; // the read in flight
   let again = false;
   let stopped = true;
   let polling = false;
   /** Ids this process claimed and is still running: a restart's failStale leaves them alone. */
   const inFlight = new Set();
+  /** lane -> the end of its queue */
+  const lanes = new Map();
+  /** Ids waiting or running in a lane: a later read passes them over. */
+  const queued = new Set();
 
   const wait = (ms) => new Promise((resolve) => setTimer(resolve, ms));
 
@@ -159,9 +190,8 @@ function createHostCommands({
     return null;
   }
 
-  async function handle(raw) {
-    const id = isObject(raw) && typeof raw.id === 'string' ? raw.id : null;
-    if (!id || !(await claim(id))) return;
+  async function handle(id, raw) {
+    if (!(await claim(id))) return;
     inFlight.add(id);
     try {
       await runClaimed(id, raw);
@@ -190,36 +220,47 @@ function createHostCommands({
     return finish(id, row.kind, 'done', result);
   }
 
+  /** Puts a row at the end of its lane. Stopped before its turn: it stays 'new' for the next start. */
+  function enqueue(raw) {
+    const id = isObject(raw) && typeof raw.id === 'string' ? raw.id : null;
+    if (!id || queued.has(id)) return;
+    queued.add(id);
+    const lane = laneOf(raw);
+    const tail = (lanes.get(lane) || Promise.resolve())
+      .then(() => (stopped ? undefined : handle(id, raw)))
+      .catch((err) => log(`[hostcommands] ${id} crashed: ${errText(err)}`))
+      .then(() => {
+        queued.delete(id);
+        if (lanes.get(lane) === tail) lanes.delete(lane);
+      });
+    lanes.set(lane, tail);
+  }
+
   async function readOnce() {
-    const { data, error } = await client
-      .from('host_commands')
-      .select(COLUMNS)
-      .eq('host', host)
-      .eq('status', 'new')
-      .order('created_at', { ascending: true })
-      .limit(BATCH);
+    let q = client.from('host_commands').select(COLUMNS).eq('host', host).eq('status', 'new');
+    // A row waiting behind a slow one is still 'new': left in, a few of them would fill the batch.
+    const waiting = idList(queued);
+    if (waiting) q = q.not('id', 'in', waiting);
+    const { data, error } = await q.order('created_at', { ascending: true }).limit(BATCH);
     if (error || !Array.isArray(data)) {
       log(`[hostcommands] read failed: ${(error && error.code) || 'error'}`);
       return;
     }
-    // One at a time: a command never races the one before it.
-    for (const raw of data) {
-      if (stopped) return;
-      await handle(raw);
-    }
+    if (!stopped) data.forEach(enqueue);
   }
 
   /**
    * One read; a trigger during it queues exactly one more. Resolves when the
-   * reads in flight (the queued one included) are done.
+   * reads in flight (the queued one included) are done, not the commands: a
+   * slow one must not stop the next read.
    */
   function read() {
     if (stopped) return Promise.resolve();
-    if (running) {
+    if (reading) {
       again = true;
-      return running;
+      return reading;
     }
-    running = (async () => {
+    reading = (async () => {
       try {
         do {
           again = false;
@@ -228,20 +269,25 @@ function createHostCommands({
       } catch (err) {
         log(`[hostcommands] read crashed: ${errText(err)}`);
       } finally {
-        running = null;
+        reading = null;
       }
     })();
-    return running;
+    return reading;
+  }
+
+  /** Resolves once no command waits or runs. */
+  async function drained() {
+    while (lanes.size) await Promise.all([...lanes.values()]);
   }
 
   function schedulePoll() {
     clearTimer(pollTimer);
     pollTimer = setTimer(async () => {
       pollTimer = null;
-      if (!polling || stopped) return;
+      if (stopped) return;
       await read();
-      if (polling && !stopped) schedulePoll();
-    }, POLL_MS);
+      if (!stopped && pollTimer === null) schedulePoll();
+    }, polling ? POLL_MS : SAFETY_POLL_MS);
   }
 
   function startPolling() {
@@ -251,10 +297,11 @@ function createHostCommands({
     schedulePoll();
   }
 
+  /** Back to the safety poll. */
   function stopPolling() {
+    if (!polling) return;
     polling = false;
-    clearTimer(pollTimer);
-    pollTimer = null;
+    schedulePoll();
   }
 
   function onLive() {
@@ -289,8 +336,8 @@ function createHostCommands({
       .lt('created_at', cutoff);
     // A stop/start inside one process: a command still running here (a long
     // clone) is not stale. Ids went through the claim, but only UUIDs go in.
-    const running = [...inFlight].filter((id) => UUID_RE.test(id));
-    if (running.length) q = q.not('id', 'in', `(${running.join(',')})`);
+    const running = idList(inFlight);
+    if (running) q = q.not('id', 'in', running);
     const { error } = await q;
     if (error) log(`[hostcommands] clearing stale claims failed: ${error.code || 'error'}`);
   }
@@ -299,6 +346,7 @@ function createHostCommands({
     start() {
       if (!stopped) return;
       stopped = false;
+      schedulePoll();
       failStale().catch((err) => log(`[hostcommands] clearing stale claims crashed: ${errText(err)}`));
       try {
         channel = client
@@ -314,7 +362,9 @@ function createHostCommands({
     },
     stop() {
       stopped = true;
-      stopPolling();
+      polling = false;
+      clearTimer(pollTimer);
+      pollTimer = null;
       clearTimer(liveTimer);
       liveTimer = null;
       if (channel) {
@@ -326,10 +376,10 @@ function createHostCommands({
       }
       channel = null;
     },
-    /** For tests and the tray: one read now. */
-    read,
+    /** For tests: one read now; resolves once every command read so far has finished. */
+    read: () => read().then(drained),
     isPolling: () => polling,
   };
 }
 
-module.exports = { createHostCommands, cleanRow, fitResult, POLL_MS, MAX_TTL_MS };
+module.exports = { createHostCommands, cleanRow, fitResult, POLL_MS, SAFETY_POLL_MS, MAX_TTL_MS };

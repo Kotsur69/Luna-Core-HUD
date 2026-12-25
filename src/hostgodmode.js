@@ -36,8 +36,9 @@
 // the HUD's reasons (lunasWorkActive, noRepo, busy, noPlan, ...).
 //
 // launch / retry / finish can run for minutes (worktrees, installs, the
-// merge). The command loop runs one row at a time, so these answer as soon
-// as the controller has either refused or started: {status:'launching'} etc.
+// merge). The command loop runs one godmode row at a time (a Kill waits for the
+// one before it), so these answer as soon as the controller has either refused
+// or started: {status:'launching'} etc.
 // ============================================================================
 
 'use strict';

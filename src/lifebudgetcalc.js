@@ -27,7 +27,7 @@
 
 const { usualByCategory, trendRows, breakdown } = require('./lifebudgettrend');
 const { yearSummary } = require('./lifebudgetyear');
-const { round2, floor2, ymd, monthKey, dueDateIn, nextMonth, dayDiff, periodFor, billMonth, sumBy, categoryOf } = require('./lifebudgetdates');
+const { round2, floor2, ymd, monthKey, dueDateIn, nextMonth, dayDiff, periodFor, billMonths, sumBy, categoryOf } = require('./lifebudgetdates');
 
 const SOON_DAYS = 3;
 // A projection from the first few days is noise (one full tank = "3000 a month").
@@ -41,28 +41,28 @@ function billStatus(payment, dueDate, today) {
   return dayDiff(today, dueDate) <= SOON_DAYS ? 'soon' : 'due';
 }
 
+function billRow(budget, b, month, today) {
+  const dueDate = dueDateIn(month, b.dueDay);
+  const payment = (budget.payments[month] || {})[b.id] || null;
+  return {
+    id: b.id,
+    name: b.name,
+    kind: b.kind,
+    goal: b.goal || '',
+    expected: b.expected,
+    month,
+    dueDate,
+    status: billStatus(payment, dueDate, today),
+    paid: payment ? payment.amount : null,
+    paidOn: payment ? payment.paidOn : null,
+    diff: payment ? round2(payment.amount - b.expected) : null,
+  };
+}
+
 function billRows(budget, period) {
-  const rows = [];
-  for (const b of budget.bills) {
-    const month = billMonth(b, budget.income.payday, period);
-    if (!month) continue;
-    const dueDate = dueDateIn(month, b.dueDay);
-    const payment = (budget.payments[month] || {})[b.id] || null;
-    rows.push({
-      id: b.id,
-      name: b.name,
-      kind: b.kind,
-      goal: b.goal || '',
-      expected: b.expected,
-      month,
-      dueDate,
-      status: billStatus(payment, dueDate, period.today),
-      paid: payment ? payment.amount : null,
-      paidOn: payment ? payment.paidOn : null,
-      diff: payment ? round2(payment.amount - b.expected) : null,
-    });
-  }
-  return rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return budget.bills
+    .flatMap((b) => billMonths(b, period).map((month) => billRow(budget, b, month, period.today)))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
 /** {plan, actual, committed} of a set of bill rows. */

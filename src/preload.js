@@ -598,6 +598,18 @@ contextBridge.exposeInMainWorld('lunacore', {
   /** Switches the weekly pass of one project on or off. Promise<{ok, weekly} | {ok:false, reason}>. */
   memoryConsolidateWeekly: (project, on) =>
     ipcRenderer.invoke('memory:consolidate-weekly', { project: typeof project === 'string' ? project : '', on: on === true }),
+  // "Let Opus decide" (src/memoryjudge.js, src/memoryjudgeipc.js). A decision is
+  // named by its random id; what an undo writes comes from main's own file.
+  /** Starts it on everything that waits. Promise<{ok, total} | {ok:false, reason}>; progress arrives as memory:changed. */
+  memoryJudgeStart: () => ipcRenderer.invoke('memory:judge-start'),
+  /** Ends it after the call in flight. Promise<{ok} | {ok:false, reason}>. */
+  memoryJudgeStop: () => ipcRenderer.invoke('memory:judge-stop'),
+  /** Promise<{ok, status, busy, auto, keepDays, decisions, left} | {ok:false, reason}>. */
+  memoryJudgeStatus: () => ipcRenderer.invoke('memory:judge-status'),
+  memoryJudgeUndo: (id) => ipcRenderer.invoke('memory:judge-undo', typeof id === 'string' ? id : ''),
+  memoryJudgeUndoRun: (run) => ipcRenderer.invoke('memory:judge-undo-run', typeof run === 'string' ? run : ''),
+  /** The daily run on this PC, off by default. Promise<{ok, auto} | {ok:false, reason}>. */
+  memoryJudgeAuto: (on) => ipcRenderer.invoke('memory:judge-auto', { on: on === true }),
   /** Read only: one memory's source, supersede chain, links and this PC's log about it. Promise<{ok, ...} | {ok:false, reason}>. */
   memoryProvenance: (key) => ipcRenderer.invoke('memory:provenance', typeof key === 'string' ? key : ''),
   /** Read only: the scrubbed excerpt of the session or run a memory came from. Promise<{ok, excerpt, ...} | {ok:false, reason}>. */

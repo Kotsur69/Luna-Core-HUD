@@ -26,7 +26,7 @@ import { term, getActiveSessionId } from './terminals.js';
 import { defineWidget } from './registry.js';
 import { mountOrchestraButton } from './orchestra.js';
 import { mountLunasWorkButton } from './lunaswork.js';
-import { MAX_TEXT_CHARS, STEER_TAG, isCard, cardPrompt, editTodo, refinePrompt, hasTag, toggleTag } from './todocards.js';
+import { MAX_ITEMS, MAX_TEXT_CHARS, STEER_TAG, isCard, cardPrompt, editTodo, refinePrompt, hasTag, toggleTag } from './todocards.js';
 import {
   initTodoEdit, isEditing, toggleEdit, forgetEdit, pruneEdit, editForm, focusEditField, cardSection,
 } from './todoedit.js';
@@ -91,13 +91,13 @@ const AGY_REFINE_TITLE_KEYS = { ...REFINE_TITLE_KEYS, ready: 'todo.refineAgy', o
 
 /**
  * Appends an item. Returns a NEW array (immutability rule) and rejects
- * empty/whitespace text by returning the list unchanged, so the caller does
- * not need its own guard.
+ * empty/whitespace text, and any text once the list is full, by returning the
+ * list unchanged, so the caller does not need its own guard.
  */
 export function addTodo(list, text, now = Date.now()) {
   const current = Array.isArray(list) ? list : [];
   const trimmed = typeof text === 'string' ? text.trim().slice(0, MAX_TEXT_CHARS) : '';
-  if (!trimmed) return current;
+  if (!trimmed || current.length >= MAX_ITEMS) return current;
   return [...current, { text: trimmed, done: false, at: now }];
 }
 
@@ -778,15 +778,28 @@ function fitInput() {
   els.input.style.height = `${els.input.scrollHeight}px`;
 }
 
+/**
+ * What the line above the list says, or null. A full list says so all the
+ * time: cards from Claude, the phone or another PC wait for room too. Over the
+ * limit (two of them filled it at once) main saves nothing until some are gone.
+ */
+function notice() {
+  if (items.length > MAX_ITEMS) return t('todo.overFull', { n: items.length, max: MAX_ITEMS });
+  if (ioStatus === 'loadFailed' || ioStatus === 'saveFailed') return t(`todo.${ioStatus}`);
+  if (items.length === MAX_ITEMS) return t('todo.full', { max: MAX_ITEMS });
+  return !items.length && io.canEdit() ? t('todo.empty') : null;
+}
+
 function render() {
   if (!els) return;
   const open = openCount(items);
   // Open count, not total: a board of twelve where eleven are ticked is a
   // board with one thing left on it.
   els.count.textContent = items.length ? `${open}/${items.length}` : '';
-  const problem = ioStatus === 'loadFailed' || ioStatus === 'saveFailed';
-  els.empty.style.display = problem || (!items.length && io.canEdit()) ? '' : 'none';
-  els.empty.textContent = t(problem ? `todo.${ioStatus}` : 'todo.empty');
+  const text = notice();
+  els.empty.style.display = text === null ? 'none' : '';
+  els.empty.textContent = text === null ? '' : text;
+  els.empty.classList.toggle('is-fail', items.length > MAX_ITEMS);
   els.clear.disabled = items.length === open;
   renderRows();
 }
@@ -828,6 +841,9 @@ defineWidget({
         els.input.value = '';
         fitInput();
         commit(next);
+      } else if (items.length >= MAX_ITEMS) {
+        // Refused: the text stays in the box, and the notice stands out.
+        els.empty.classList.add('is-fail');
       }
     });
 

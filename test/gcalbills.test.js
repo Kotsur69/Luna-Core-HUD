@@ -32,7 +32,11 @@ function fakeGcal() {
   g.createEvent = async (key, draft, cats, opts) => {
     g.created.push({ key, draft, opts });
     const id = `ev${g.created.length}`;
-    g.events.set(id, { id, extendedProperties: { private: opts.tag } });
+    // Stored the way Google answers a GET of the series itself.
+    g.events.set(id, {
+      id, summary: draft.title, start: { date: draft.start }, end: { date: draft.end },
+      recurrence: opts.recurrence, extendedProperties: { private: opts.tag },
+    });
     return { event: { id } };
   };
   g.updateEvent = async (id, draft, cats, opts) => {
@@ -112,6 +116,92 @@ test('a due-day edit patches the event; a foreign event id is never touched', as
   const a2 = store.apply('saveBill', { ...b2.bills[0], dueDay: 12 }, file, NOW);
   await cal.onApplied('saveBill', b2, a2);
   assert.equal(gcal.updated.length, 1);
+});
+
+// Moving a series' start forward drops every event before it, so past bills
+// vanished from the calendar on any edit. (Google's own way for "from now on":
+// end the old series, add a new one.)
+
+/** A bill due on the 31st whose series began on 2026-10-31, seen on 2027-01-10. */
+async function runningBill() {
+  const { file, bill } = budgetFile();
+  const gcal = fakeGcal();
+  let clock = NOW;
+  const cal = createBillCalendar({ gcal, store, file, now: () => clock });
+  await cal.add(bill.id, KEY);
+  clock = new Date(2027, 0, 10, 12).getTime();
+  const edit = async (change) => {
+    const before = store.loadBudget(file);
+    const after = store.apply('saveBill', { ...before.bills[0], ...change }, file, clock);
+    await cal.onApplied('saveBill', before, after);
+    return store.loadBudget(file).bills[0];
+  };
+  return { gcal, edit, bill, tick: (ms) => { clock += ms; } };
+}
+
+test('renaming a bill changes the title only: the series keeps its start and its rule', async () => {
+  const { gcal, edit } = await runningBill();
+  Object.assign(gcal.events.get('ev1'), { location: 'Kuchnia' }); // typed in Google Calendar
+  const bill = await edit({ name: 'Prad i gaz' });
+  assert.equal(gcal.created.length, 1);
+  assert.deepEqual(gcal.updated, [{
+    id: 'ev1',
+    draft: { title: 'Prad i gaz', start: '2026-10-31', end: '2026-11-01', allDay: true, location: 'Kuchnia', category: null },
+    opts: { calendar: KEY },
+  }]);
+  assert.equal(bill.calEvent.id, 'ev1');
+});
+
+test('a new due day on a running bill keeps the past events: new series from now on, the old one ends yesterday', async () => {
+  const { gcal, edit, bill: { id } } = await runningBill();
+  gcal.events.get('ev1').recurrence.push('EXDATE;VALUE=DATE:20261130'); // one month deleted by hand
+  const bill = await edit({ dueDay: 15 });
+  assert.equal(gcal.created.length, 2);
+  assert.equal(gcal.created[1].draft.start, '2027-01-15');
+  assert.deepEqual(gcal.created[1].opts, { recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=15'], tag: { [TAG_KEY]: id } });
+  assert.deepEqual(bill.calEvent, { id: 'ev2', cal: KEY }, 'the next edit works on the new series');
+  assert.deepEqual(gcal.updated, [{
+    id: 'ev1',
+    draft: { title: 'Prad', start: '2026-10-31', end: '2026-11-01', allDay: true, location: '', category: null },
+    opts: { calendar: KEY, recurrence: ['RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;UNTIL=20270109', 'EXDATE;VALUE=DATE:20261130'] },
+  }]);
+});
+
+test('when the new series cannot be made, the old one is left running', async (t) => {
+  const { gcal, edit } = await runningBill();
+  const logged = t.mock.method(console, 'error', () => {});
+  gcal.createEvent = async () => { throw Object.assign(new Error('HTTP 500'), { reason: 'gcal-failed' }); };
+  const bill = await edit({ dueDay: 15 });
+  assert.deepEqual([gcal.updated, bill.calEvent.id], [[], 'ev1']);
+  assert.equal(logged.mock.callCount(), 1);
+});
+
+test('when the old series cannot be ended, the new one goes again: never two series for one bill', async (t) => {
+  const { gcal, edit } = await runningBill();
+  t.mock.method(console, 'error', () => {});
+  gcal.updateEvent = async () => { throw Object.assign(new Error('HTTP 503'), { reason: 'gcal-failed' }); };
+  const bill = await edit({ dueDay: 15 });
+  assert.deepEqual(gcal.deleted, ['ev2']);
+  assert.equal(bill.calEvent.id, 'ev1', 'the bill keeps the series that still runs');
+});
+
+test('the old series was ended but the answer got lost: the bill stays with the new one', async (t) => {
+  const { gcal, edit } = await runningBill();
+  t.mock.method(console, 'error', () => {});
+  gcal.updateEvent = async (id, _draft, _cats, opts) => {
+    gcal.events.get(id).recurrence = opts.recurrence;
+    throw Object.assign(new Error('timeout'), { reason: 'gcal-network' });
+  };
+  const bill = await edit({ dueDay: 15 });
+  assert.deepEqual([gcal.deleted, bill.calEvent.id], [[], 'ev2']);
+});
+
+test('a series whose end was set in Google Calendar keeps that end', async () => {
+  const { gcal, edit } = await runningBill();
+  gcal.events.get('ev1').recurrence = ['RRULE:FREQ=MONTHLY;UNTIL=20261231;BYMONTHDAY=31'];
+  await edit({ dueDay: 15 });
+  assert.equal(gcal.created.length, 2);
+  assert.deepEqual(gcal.updated, []);
 });
 
 test('deleting a bill deletes its event only when confirmed', async () => {

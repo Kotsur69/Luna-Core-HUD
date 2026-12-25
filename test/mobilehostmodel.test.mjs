@@ -123,3 +123,21 @@ test('sessionList drops sessions whose host is no valid machine name (no dead li
   const list = sessionList([ev(2, 'status', { status: 'done' }), bad], []);
   assert.deepEqual(list.map((s) => s.sessionId), [SID]);
 });
+
+test('resumePayload names the repo, so a host that forgot the session can still reopen it', async () => {
+  const { resumePayload } = await import('../mobile/src/hostmodel.js');
+  const hosts = [
+    { machine: 'KT-PC', online: true, sessions: [], repos: [{ id: 'luna', name: 'Luna' }, { id: 'twin-a', name: 'Twin' }, { id: 'twin-b', name: 'Twin' }] },
+    { machine: 'MAC', online: true, sessions: [], repos: [{ id: 'mac-only', name: 'Mac thing' }] },
+  ];
+  const payload = (label, text = '') => resumePayload(hosts, { host: 'KT-PC', sessionId: SID, label, text });
+  assert.deepEqual(payload('Luna', 'go on'), { sessionId: SID, repoId: 'luna', prompt: 'go on' });
+  assert.deepEqual(payload('Luna'), { sessionId: SID, repoId: 'luna' }, 'no message, no prompt field');
+  // Not sure which repo: left out, the host then goes by what it remembers.
+  assert.deepEqual(payload('Twin'), { sessionId: SID });
+  assert.deepEqual(payload('Mac thing'), { sessionId: SID }, 'a repo of another host');
+  assert.deepEqual(payload(undefined), { sessionId: SID });
+  assert.deepEqual(resumePayload([], { host: 'KT-PC', sessionId: SID, label: 'Luna', text: '' }), { sessionId: SID });
+  const live = [{ ...hosts[0], sessions: [{ id: SID, repoId: 'twin-b' }] }];
+  assert.equal(resumePayload(live, { host: 'KT-PC', sessionId: SID, label: 'Luna', text: '' }).repoId, 'twin-b', 'the heartbeat knows better than the label');
+});

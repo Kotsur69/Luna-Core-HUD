@@ -23,6 +23,7 @@ const {
   claudeSessionsDir,
 } = require('./observerPaths');
 const { completeLines, READ_CHUNK_BYTES } = require('./transcriptRead');
+const { runInSlices } = require('./slices');
 // Model knowledge: the real context window + a short label for the tile.
 const { contextLimitFor, modelLabel, DEFAULT_CONTEXT_LIMIT } = require('./models');
 // Price table for session cost estimation (B4). Reads only from config/, no network.
@@ -1034,6 +1035,11 @@ function usageToMetrics(usage, model = '', contextLimit) {
   return { tokens, limit, percent, model: String(model || ''), modelLabel: modelLabel(model) };
 }
 
+// Piece size of the first read (history): it parses in a few ms, so the read
+// can pause between pieces. Newer lines are read in one piece: a turn's end and
+// the error entry that revokes it must be seen together (hasCompletedTurn).
+const HISTORY_CHUNK_BYTES = 256 * 1024;
+
 /**
  * Periodically checks the transcript and emits context-window metrics when
  * the file changes. Purely local, no calls to the model.
@@ -1122,6 +1128,8 @@ class TranscriptWatcher {
     this.readChunkBytes = opts.readChunkBytes || READ_CHUNK_BYTES;
     // What the first pass found so far, null once it is through - see accumulate().
     this.history = null;
+    // The read still going on in slices ({file, run}), or null - see tick().
+    this.reading = null;
     this.lastReadError = null;
   }
 
@@ -1133,6 +1141,17 @@ class TranscriptWatcher {
    * @param {string} file
    */
   accumulate(file) {
+    const steps = this.readSteps(file);
+    while (!steps.next().done) { /* no pause: all of it in one go */ }
+  }
+
+  /**
+   * accumulate() as steps: yields wherever the read may pause because there is
+   * more to come. The counters are whole at every pause, so a read that is cut
+   * short goes on from there the next time.
+   * @param {string} file
+   */
+  *readSteps(file) {
     // A file change (restart / claiming a different session) = start counting from zero.
     if (file !== this.costFile) {
       this.costFile = file;
@@ -1157,11 +1176,13 @@ class TranscriptWatcher {
         this.totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         this.byModel = new Map();
       }
-      for (const { text, end } of completeLines(fd, this.costOffset, size, { chunkBytes: this.readChunkBytes })) {
+      const chunkBytes = this.history ? Math.min(this.readChunkBytes, HISTORY_CHUNK_BYTES) : this.readChunkBytes;
+      for (const { text, end } of completeLines(fd, this.costOffset, size, { chunkBytes })) {
         this.costOffset = end;
         this.addUsage(text);
         if (this.history) this.noteHistory(text);
         else this.reportLive(text);
+        if (end < size) yield;
       }
       if (this.history && this.costOffset > 0) {
         const { limit, authFailed } = this.history;
@@ -1343,6 +1364,7 @@ class TranscriptWatcher {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.cancelReading();
     // Release the reservation so a restart of the same tab can reclaim it.
     if (this.pinned) claimedTranscripts.delete(this.pinned);
     this.pinned = null;
@@ -1381,6 +1403,7 @@ class TranscriptWatcher {
     }
     if (state.sessionId === this.sessionUuid) return false;
 
+    this.cancelReading();
     if (this.pinned) claimedTranscripts.delete(this.pinned);
     this.pinned = null;
     this.currentFile = null;
@@ -1398,10 +1421,22 @@ class TranscriptWatcher {
     return metrics;
   }
 
+  /** Ends a read that is still going on in slices; the next tick starts it again. */
+  cancelReading() {
+    if (!this.reading) return;
+    this.reading.run.cancel();
+    this.reading = null;
+    this.lastMtime = 0; // the rest is unread, whatever the file's date says
+  }
+
   tick() {
     if (this.followSessionSwitch()) this.onMetrics(this.emptyMetrics());
     const file = this.pickFile();
     if (!file) return;
+    if (this.reading) {
+      if (this.reading.file === file) return; // still reading: its end reports
+      this.cancelReading();
+    }
     let mtime;
     try {
       mtime = fs.statSync(file).mtimeMs;
@@ -1413,7 +1448,19 @@ class TranscriptWatcher {
     this.currentFile = file;
     this.lastMtime = mtime;
 
-    this.accumulate(file); // B4: add the new lines to the session total
+    // B4: add the new lines to the session total. A long first read goes on in
+    // slices after this tick, so parsing megabytes of history freezes nothing.
+    const run = runInSlices(this.readSteps(file), {
+      onDone: () => {
+        this.reading = null;
+        this.reportMetrics(file);
+      },
+    });
+    if (!run.done) this.reading = { file, run };
+  }
+
+  /** Emits the context reading and the session totals after a finished read. */
+  reportMetrics(file) {
     const sample = readLatestSample(file);
     if (!sample) return;
 

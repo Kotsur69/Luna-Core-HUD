@@ -11,10 +11,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 
 const chat = require('../src/hostchat');
+const { createKnownSessions } = require('../src/hostsessions');
 
 const SID = '11111111-2222-4333-8444-555555555555';
 const REPO_DIR = process.platform === 'win32' ? 'C:\\repos\\luna' : '/repos/luna';
@@ -292,6 +296,30 @@ test('chat.resume reopens a known session with --resume in the same repo', async
   assert.equal(a[a.indexOf('--model') + 1], 'opus');
   assert.equal(spawns[1].opts.cwd, REPO_DIR);
   assert.equal((await host.handlers['chat.resume']({ sessionId: SID })).status, 'refused: already running');
+});
+
+test('chat.resume still knows a session after the host restarted: same repo, model and mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hostchat-known-'));
+  const file = path.join(dir, 'host-sessions.local.json');
+  try {
+    const before = setup({ known: createKnownSessions(file) });
+    await before.host.handlers['chat.start']({ repoId: 'luna', prompt: 'go', model: 'opus', mode: 'plan', approvalTimeout: 5 });
+    before.host.stopAll();
+
+    // A new process: nothing left in memory, and the phone names only the session.
+    const after = setup({ known: createKnownSessions(file) });
+    assert.deepEqual(await after.host.handlers['chat.resume']({ sessionId: SID, prompt: 'continue' }), { status: 'resumed', sessionId: SID });
+    const a = after.spawns[0].args;
+    assert.equal(after.spawns[0].opts.cwd, REPO_DIR);
+    assert.equal(a[a.indexOf('--model') + 1], 'opus');
+    assert.equal(a[a.indexOf('--permission-mode') + 1], 'plan');
+    after.children[0].say({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
+    await tick();
+    assert.ok([...after.timers.pending.values()].some((t) => t.ms === 5 * 60 * 1000), 'the approval timeout too');
+    after.host.stopAll();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('an unknown session resumes only with a repo id from the host list', async () => {

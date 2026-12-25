@@ -155,6 +155,43 @@ test('listEvents refreshes the access token and reads every visible calendar', a
   assert.equal(seen.filter((c) => c.url.startsWith('https://oauth2')).length, 1);
 });
 
+/** A client over three ticked calendars; `answer(id)` gives each one's events reply. */
+function threeCalendars(t, answer) {
+  const warned = [];
+  t.mock.method(console, 'warn', (line) => warned.push(line));
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://oauth2.googleapis.com/token')) return json({ access_token: 'acc', expires_in: 3600 });
+    if (u.includes('/users/me/calendarList')) {
+      return json({ items: ['me', 'shared', 'work'].map((id) => ({ id: `${id}@group`, selected: true, summary: id })) });
+    }
+    return answer(decodeURIComponent(u.split('/calendars/')[1].split('/events')[0]).split('@')[0]);
+  };
+  const client = gcal.createGcal({ fetchImpl, safeStorage: fakeStorage, ...tempFiles({ refreshToken: 'r' }) });
+  return { client, warned, list: () => client.listEvents({ fromIso: 'a', toIso: 'b', categories: [] }) };
+}
+const oneEvent = (id) => json({ items: [{ id: `${id}1`, iCalUID: id, start: { date: '2026-10-10' }, end: { date: '2026-10-11' } }] });
+
+test('listEvents: one calendar that cannot be read leaves the others in the agenda, and is named in the log', async (t) => {
+  const { list, warned } = threeCalendars(t, (id) => (id === 'shared' ? json({ error: { message: 'Not Found' } }, 404) : oneEvent(id)));
+  const { events, unread } = await list();
+  assert.deepEqual(events.map((e) => e.calendar).sort(), ['me', 'work']);
+  assert.deepEqual(unread, ['shared']);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /shared.*HTTP 404/);
+});
+
+test('listEvents: with every calendar failing the error is reported, not an empty agenda', async (t) => {
+  const { list } = threeCalendars(t, () => json({}, 500));
+  await assert.rejects(list(), { reason: 'gcal-failed' });
+});
+
+test('listEvents: a grant Google no longer accepts is an auth error, never a half-empty agenda', async (t) => {
+  const { list, client } = threeCalendars(t, (id) => (id === 'work' ? json({ error: 'invalid_grant' }, 401) : oneEvent(id)));
+  await assert.rejects(list(), { reason: 'gcal-auth' });
+  assert.equal(client.status().connected, false);
+});
+
 test('a revoked refresh token is forgotten and reported as gcal-auth', async () => {
   const files = tempFiles({ refreshToken: 'dead' });
   const fetchImpl = async () => json({ error: 'invalid_grant' }, 400);

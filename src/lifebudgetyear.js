@@ -16,7 +16,7 @@
 
 'use strict';
 
-const { round2, sumBy, periodFor, billMonth, dueDateIn, categoryOf } = require('./lifebudgetdates');
+const { round2, sumBy, periodFor, billMonths, dueDateIn, categoryOf } = require('./lifebudgetdates');
 const { billTotals, expensesIn } = require('./lifebudgettrend');
 
 const TOP_EXPENSES = 5;
@@ -96,9 +96,8 @@ function billStats(budget, rows) {
   let expectedSum = 0;
   for (const r of rows) {
     if (!r.active) continue; // future, or before the app was used
-    for (const b of budget.bills) {
-      const month = billMonth(b, budget.income.payday, r.period);
-      if (!month) continue;
+    const due = budget.bills.flatMap((b) => billMonths(b, r.period).map((month) => ({ b, month })));
+    for (const { b, month } of due) {
       const dueDate = dueDateIn(month, b.dueDay);
       const pay = (budget.payments[month] || {})[b.id];
       if (pay) {

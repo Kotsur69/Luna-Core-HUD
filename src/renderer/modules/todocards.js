@@ -16,6 +16,8 @@ export const MAX_TEXT_CHARS = 20000;
 export const MAX_DETAILS_CHARS = 20000;
 export const MAX_ACCEPTANCE_CHARS = 1000;
 export const MAX_ENTRY_CHARS = 300;
+// Mirrors src/todorows.js MAX_ITEMS: main refuses a longer list.
+export const MAX_ITEMS = 200;
 // Mirrors src/todorows.js (main normalizes every write; this only keeps the
 // form from sending what main would drop anyway).
 export const STEER_TAG = 'steer';

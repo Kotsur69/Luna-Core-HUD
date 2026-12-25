@@ -282,8 +282,8 @@ function memoryItem(item, { off, error, onRestore, onTodo = null, todoFormOf = (
   const head = el('div', 'mem-inbox__head');
   head.append(el('span', 'mem-inbox__type', item.type));
   if (item.confidence !== 'confirmed') head.append(el('span', 'mem-inbox__project', t('mem.brain.waiting')));
-  // Who confirmed it: a person, or the auto-accept switch (src/memoryautoaccept.js).
-  else head.append(el('span', 'mem-inbox__project', t(item.autoAccepted ? 'mem.brain.pill.auto' : 'mem.brain.pill.manual')));
+  // Who confirmed it: a person, the auto-accept switch (src/memoryautoaccept.js) or "Let Opus decide" (src/memoryjudge.js).
+  else head.append(el('span', 'mem-inbox__project', t(item.autoAccepted ? 'mem.brain.pill.auto' : item.judged ? 'mem.brain.pill.opus' : 'mem.brain.pill.manual')));
   head.append(el('span', 'mem-inbox__date', item.created));
   card.append(head, el('h3', 'mem-inbox__title', item.title), el('p', 'mem-inbox__body', cut(item.body)), scoreNote(item), el('p', 'hint', provenanceLine(item)));
   const recommend = recommendNote(item);

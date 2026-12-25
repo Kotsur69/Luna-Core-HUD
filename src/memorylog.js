@@ -11,7 +11,9 @@
 //                                  reason 'duplicate' = a near-duplicate of the memory titled duplicateOf
 //                                  (duplicateEvents); both kinds of drop are kept in the graveyard
 //   {"at": <ms>, "ev": "approved" | "edited" | "rejected" | "retired" | "auto-accepted" | "superseded" | "restored", "key", "type", "title"?, "usefulness"?}
-//                                  restored = brought back from the graveyard into the inbox (src/memorygraveyard.js)
+//                                  restored = brought back from the graveyard into the inbox (src/memorygraveyard.js),
+//                                  or a decision of "Let Opus decide" the user took back (src/memoryjudge.js)
+//                                  by 'opus' on approved / rejected = that job decided, not the user
 //   {"at": <ms>, "ev": "merged",   "key", "type", "title"?, "from": ["<key>", ...]}   Mati merged a pair into `key`
 //                                  (src/memoryconflict.js mergePair); each original also gets a `superseded` line
 //   {"at": <ms>, "ev": "to-todo",  "key", "card", "type"?, "title"?}   the memory became the to-do card whose `at` is
@@ -94,6 +96,8 @@ const VERDICTS = ['verified', 'disputed'];
 // 'run' = a God Mode run's capture (src/memoryrunstale.js); it may only dispute.
 // 'consolidate' = the Sleep Pass (src/memoryconsolidate.js) suggests retiring it; it may only dispute.
 const BY = ['tool', 'user', 'check', 'run', 'consolidate'];
+/** Who approved or rejected, when it was not the user: "Let Opus decide" (src/memoryjudge.js). */
+const JUDGED_BY = 'opus';
 /** A God Mode run id (orchestraReport.js RUN_ID_RE). */
 const RUN_ID_RE = /^[a-z0-9]{1,40}$/;
 /** A God Mode package id (orchestraSupervisor.js SLUG_RE). */
@@ -206,7 +210,8 @@ function cleanEvent(raw) {
     const title = line(raw.title, MAX_TITLE);
     // The phone's rejection chip ("too-vague", "duplicate"): kept on a rejected line only.
     const reason = ev === 'rejected' ? line(raw.reason, MAX_REJECT_REASON) : '';
-    return { at, ev, key, type, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...scored(raw.usefulness) };
+    const judged = (ev === 'approved' || ev === 'rejected') && raw.by === JUDGED_BY ? { by: JUDGED_BY } : {};
+    return { at, ev, key, type, ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...judged, ...scored(raw.usefulness) };
   }
   // A memory turned into a to-do card (src/memorytodo.js): card = the card's `at`.
   if (ev === 'to-todo') {
@@ -483,12 +488,28 @@ function usage(events, { since = 0 } = {}) {
   return byKey;
 }
 
+/**
+ * The rejections that say a title is not wanted, newest first. Not one whose
+ * memory was brought back since (`restored`), and not a duplicate: what it says
+ * is wanted, its other copy may still wait for a decision.
+ */
+function standingRejections(events) {
+  const back = new Set();
+  const out = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.ev === 'restored') back.add(e.key);
+    else if (e.ev === 'rejected' && e.reason !== 'duplicate' && !back.has(e.key)) out.push(e);
+  }
+  return out;
+}
+
 /** The titles last rejected for a project (and for global), newest first, without repeats. */
 function rejectedTitles(events, project, max = MAX_REJECTED_TITLES) {
   const titles = [];
-  for (let i = events.length - 1; i >= 0 && titles.length < max; i--) {
-    const e = events[i];
-    if (e.ev !== 'rejected' || !e.title) continue;
+  for (const e of standingRejections(events)) {
+    if (titles.length >= max) break;
+    if (!e.title) continue;
     const of = projectOfKey(e.key);
     if ((of === project || of === GLOBAL) && !titles.includes(e.title)) titles.push(e.title);
   }
@@ -718,6 +739,8 @@ module.exports = {
   decisionEvent,
   captureStats,
   usage,
+  standingRejections,
+  JUDGED_BY,
   rejectedTitles,
   MAX_REJECTED_TITLES,
   openDisputes,

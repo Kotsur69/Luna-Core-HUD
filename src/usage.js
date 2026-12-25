@@ -5,9 +5,10 @@
 // Supports: Claude, OpenAI/Codex, GLM/Zhipu, and Local models with fallback.
 //
 // Provider Resolution:
-//   The active provider is determined from the current profile's templateId
-//   (config/providers.json). Each provider has its own adapter that fetches
-//   real account limits or rate-limit headers.
+//   The meter reads the Claude profile (meterProfile()); the other providers
+//   come from src/providerusage.js. An adapter is picked by the profile's
+//   templateId (config/providers.json) and fetches real account limits or
+//   rate-limit headers.
 //
 // Normalized Output:
 //   {
@@ -835,18 +836,29 @@ function getAdapterForProfile(profile) {
 // ============================================================================
 
 /**
- * Fetches usage data based on the active provider from profile.
- * @param {Object} [profile] - active profile. If not provided, loads from config.
+ * The profile the Claude meter reads: the first Claude one, wherever it stands
+ * in the config. The other providers have their own entries (providerusage.js),
+ * and the thresholds, the account reserve and the phone snapshot all take this
+ * reading for Claude's. null = no Claude profile: fetchUsage() then reads the
+ * main ~/.claude login itself.
+ * @param {Object[]} profiles
+ * @returns {Object|null}
+ */
+function meterProfile(profiles) {
+  const { usageSourceForProfile } = require('./providerusage');
+  return (Array.isArray(profiles) ? profiles : []).find((p) => usageSourceForProfile(p) === 'claude') || null;
+}
+
+/**
+ * Fetches usage data from the given profile's provider.
+ * @param {Object|null} [profile] - without one: the main Claude login.
  * @returns {Promise<import('./usage-types').NormalizedUsage>}
  */
 async function fetchUsage(profile) {
-  // Load profile if not provided
-  const activeProfile = profile || (require('./profiles').loadProfiles().profiles[0]);
-
-  const adapter = getAdapterForProfile(activeProfile);
+  const adapter = getAdapterForProfile(profile);
 
   try {
-    return await adapter.fetchUsage(activeProfile);
+    return await adapter.fetchUsage(profile);
   } catch (err) {
     return {
       providerId: adapter.providerId,
@@ -939,20 +951,7 @@ class UsageWatcher {
     this.timer = null;
   }
 
-  /**
-   * Gets the current active profile for usage lookup.
-   * @returns {Object|null}
-   */
-  getActiveProfile() {
-    try {
-      const { loadProfiles } = require('./profiles');
-      return loadProfiles().profiles[0] || null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Every configured profile (the "others" list is built from them). */
+  /** Every configured profile (the meter's own and the "others" list come from them). */
   getAllProfiles() {
     try {
       const { loadProfiles } = require('./profiles');
@@ -983,7 +982,8 @@ class UsageWatcher {
   /**
    * One read + emit. While one is in flight a second call shares it (the
    * returned promise settles after the read and any refresh queued during it).
-   * Never rejects: a failed read is logged and the next one is scheduled.
+   * Resolves with the newest reading, or null when that read failed. Never
+   * rejects: a failed read is logged and the next one is scheduled.
    */
   tick() {
     if (this.busy) return this.current;
@@ -993,9 +993,9 @@ class UsageWatcher {
   }
 
   async runTick() {
-    let usage;
+    let usage = null;
     try {
-      const profile = this.getActiveProfile();
+      const profile = meterProfile(this.getAllProfiles());
       const [primary, others] = await Promise.all([this.fetchPrimary(profile), this.readOthers()]);
       // After the primary read: an account on the main ~/.claude login reuses it.
       const accounts = await this.readAccounts(primary);
@@ -1032,7 +1032,7 @@ class UsageWatcher {
       const delay = nextPollDelay(usage, this.intervalMs, this.heartbeatMs, this.rateLimitedStreak);
       this.timer = setTimeout(() => this.tick(), delay);
     }
-    return undefined;
+    return usage;
   }
 
   /**
@@ -1050,6 +1050,7 @@ class UsageWatcher {
    * @param {{force?: boolean}} [opts] force (default true) re-reads every
    *   provider and every connected account; false only re-emits with the
    *   cached account readings (a label / order / active-marker change).
+   * @returns {Promise<Object|null>} the reading, as in tick()
    */
   refresh({ force = true } = {}) {
     this.lastJson = ''; // force an emit on the next read
@@ -1136,6 +1137,7 @@ function nextUsageAnnounced(pct, announced) {
 
 module.exports = {
   fetchUsage,
+  meterProfile,
   UsageWatcher,
   nextUsageAnnounced,
   nextPollDelay,

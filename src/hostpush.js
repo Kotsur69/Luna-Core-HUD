@@ -13,6 +13,11 @@
 //
 // Each request carries a dedupe key; the function fires a key once. Only the
 // event, this machine's name and the key go out: never text from a session.
+//
+// A request that failed or reached no phone is tried again after RETRY_MS. The
+// key makes that safe: if only the answer got lost, the function reports a
+// duplicate and sends nothing. A usage alert not delivered by then is due again
+// with a later `usage` snapshot, MAX_USAGE_ROUNDS times per window at most.
 // ============================================================================
 
 'use strict';
@@ -20,6 +25,9 @@
 const LEVELS = [80, 95];
 const WINDOWS = ['fiveHour', 'sevenDay'];
 const MAX_SENT = 64;
+/** The waits before each new try. Past them an approval push would be too late to help. */
+const RETRY_MS = [5 * 1000, 30 * 1000, 2 * 60 * 1000];
+const MAX_USAGE_ROUNDS = 6;
 const KEY_RE = /^[A-Za-z0-9:._-]{1,120}$/;
 const PLAN_EVENTS = ['planReady', 'planFailed'];
 /** A repo folder name the push function accepts (same rule there). */
@@ -55,22 +63,54 @@ function usageAlerts(snap, sent) {
   return { alerts, sent: trimmed };
 }
 
+/** Why the function's answer is not a delivery, or null. */
+function notDelivered(res) {
+  if (!isObject(res)) return null;
+  if (res.error) return res.error.message || 'error';
+  // A duplicate reached the phone on an earlier try.
+  if (isObject(res.data) && res.data.sent === 0 && res.data.duplicate !== true) return 'reached no phone';
+  return null;
+}
+
 /**
  * @param {{invoke: (body: object) => Promise<unknown>, machine: string,
- *   log?: (line: string) => void}} deps
+ *   log?: (line: string) => void, setTimer?: (fn: () => void, ms: number) => unknown}} deps
  *   invoke = the cloud client's functions.invoke('push', {body})
  */
-function createHostPush({ invoke, machine, log = (l) => console.error(l) }) {
+function createHostPush({ invoke, machine, log = (l) => console.error(l), setTimer = setTimeout }) {
+  /** Usage alerts delivered or on their way. */
   let sent = new Set();
+  /** usage key -> rounds that ended without a delivery */
+  const rounds = new Map();
 
-  function post(body) {
-    if (!KEY_RE.test(body.key)) return Promise.resolve();
-    return Promise.resolve()
-      .then(() => invoke(body))
-      .then((res) => {
-        if (res && res.error) log(`[hostpush] ${body.event} not sent: ${res.error.message || 'error'}`);
-      })
-      .catch((err) => log(`[hostpush] ${body.event} failed: ${err && err.message}`));
+  /** @returns {Promise<boolean>} whether the notification is out; never rejects */
+  async function post(body) {
+    if (!KEY_RE.test(body.key)) return false;
+    for (let attempt = 0; ; attempt++) {
+      let why;
+      try {
+        why = notDelivered(await invoke(body));
+      } catch (err) {
+        why = (err && err.message) || 'error';
+      }
+      if (!why) return true;
+      const giveUp = attempt >= RETRY_MS.length;
+      log(`[hostpush] ${body.event} not sent: ${why}${giveUp ? ' (given up)' : ''}`);
+      if (giveUp) return false;
+      await new Promise((resolve) => setTimer(resolve, RETRY_MS[attempt]));
+    }
+  }
+
+  async function postUsage({ window, level, key }) {
+    if (await post({ event: 'usage', machine, key, window, level })) {
+      rounds.delete(key);
+      return;
+    }
+    const failed = (rounds.get(key) || 0) + 1;
+    rounds.set(key, failed);
+    while (rounds.size > MAX_SENT) rounds.delete(rounds.keys().next().value);
+    // Not out, so due again; after the last round it stays marked and this window is over.
+    if (failed < MAX_USAGE_ROUNDS) sent = new Set([...sent].filter((k) => k !== key));
   }
 
   return {
@@ -89,13 +129,13 @@ function createHostPush({ invoke, machine, log = (l) => console.error(l) }) {
       const repo = typeof info.repo === 'string' && REPO_RE.test(info.repo) ? info.repo : null;
       return post({ event: kind, machine, key: info.key, ...(repo ? { repo } : {}) });
     },
-    /** After each usage put: the 80 % / 95 % alerts not sent yet. */
+    /** After each usage put: the 80 % / 95 % alerts not sent yet. One on its way counts as sent. */
     usage(snap) {
       const r = usageAlerts(snap, sent);
       sent = r.sent;
-      return Promise.all(r.alerts.map((a) => post({ event: 'usage', machine, key: a.key, window: a.window, level: a.level })));
+      return Promise.all(r.alerts.map(postUsage));
     },
   };
 }
 
-module.exports = { createHostPush, usageAlerts, LEVELS, PLAN_EVENTS };
+module.exports = { createHostPush, usageAlerts, LEVELS, PLAN_EVENTS, RETRY_MS, MAX_USAGE_ROUNDS };

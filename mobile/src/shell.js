@@ -82,7 +82,7 @@ export function pageFromHash(hash = location.hash) {
 /**
  * @param {HTMLElement} root
  * @param {{who: string, current: string, onNavigate: (id: string) => void, onSync: () => Promise<void>, onLogout: () => void}} opts
- * @returns {{main: HTMLElement, toast: (msg: string, bad?: boolean) => void, setPage: (id: string) => void, setPending: (n: number) => void}}
+ * @returns {{main: HTMLElement, toast: (msg: string, bad?: boolean) => void, setPage: (id: string) => void, setPending: (n: number) => void, setOffline: (offline: boolean) => void}}
  */
 export function mountShell(root, { who, current, onNavigate, onSync, onLogout, onDrawerOpen = () => {}, onEndSession = async () => {} }) {
   const menuBtn = h('button', { class: 'icon-btn', 'aria-label': t('menu'), 'aria-expanded': 'false', 'aria-controls': 'drawer' }, icon(ICONS.menu));
@@ -163,7 +163,8 @@ export function mountShell(root, { who, current, onNavigate, onSync, onLogout, o
   let toastTimer = 0;
 
   const hint = installHint();
-  root.replaceChildren(...[h('header', { class: 'topbar' }, backBtn, menuBtn, title, syncBtn), hint, main, scrim, drawer, toastEl].filter(Boolean));
+  const offlineNote = h('p', { class: 'offline-note', role: 'status', hidden: true }, t('offlineNote'));
+  root.replaceChildren(...[h('header', { class: 'topbar' }, backBtn, menuBtn, title, syncBtn), offlineNote, hint, main, scrim, drawer, toastEl].filter(Boolean));
 
   function toast(msg, bad = false) {
     toastEl.textContent = msg;
@@ -280,5 +281,10 @@ export function mountShell(root, { who, current, onNavigate, onSync, onLogout, o
     syncBtn.setAttribute('aria-label', n ? `${t('sync')} (${tf('pendingLabel', { n })})` : t('sync'));
   }
 
-  return { main, toast, setPage, setPending, setSessions, setHeader };
+  /** Says that the page shows what this device keeps (line.js). */
+  function setOffline(offline) {
+    offlineNote.hidden = !offline;
+  }
+
+  return { main, toast, setPage, setPending, setOffline, setSessions, setHeader };
 }

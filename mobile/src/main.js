@@ -4,7 +4,9 @@
 // Logged out -> login screen. Logged in -> shell + the page in the URL hash
 // (Today, Mission, to-dos, Life or Body), pulled again when the app comes back to the foreground
 // (a PC may have changed things since), when the network comes back (queued
-// writes go out) and shortly after a realtime change (phase 4d).
+// writes go out) and shortly after a realtime change (phase 4d). Offline the app
+// opens on what this device keeps, with a notice, also when the stored session
+// has expired; one the server refused leads to the login screen.
 // ============================================================================
 
 import './styles.css';
@@ -28,6 +30,8 @@ import { readLabels } from './sessionlabels.js';
 import { createRunner } from './views/hostrun.js';
 import { createCoalescer } from './coalesce.js';
 import { keepFresh } from './freshness.js';
+import { createLine } from './line.js';
+import { restorePush } from './push.js';
 import { keepPairLink, restorePairLink } from './pairlink.js';
 import { t } from './i18n.js';
 
@@ -45,6 +49,8 @@ const root = document.getElementById('app');
 const config = cloudConfig();
 // The shell exists only once logged in; the hooks reach it through this.
 let shellRef = null;
+/** Set by showApp: the session was read or refreshed, look at the line again. */
+let onSession = () => {};
 const cloud = config
   ? createCloud(config, {
       onPending: (n) => shellRef?.setPending(n),
@@ -92,6 +98,7 @@ function showApp(user) {
       if (location.hash !== `#${id}`) location.hash = id;
     },
     onSync: async () => {
+      if ((await line.check()) === 'offline') return shell.toast(t('pullFailed'), true);
       await view.refresh();
       shell.toast(t('synced'));
     },
@@ -118,6 +125,19 @@ function showApp(user) {
 
   /** Queued writes of every scope go out first, then the page pulls. */
   const resync = () => cloud.flushAll().finally(() => view.refresh());
+  const line = createLine({ reachable: cloud.reachable, onChange: shell.setOffline });
+  /** Back in front or back on the network: pull, or say that the app is offline. */
+  async function comeBack() {
+    if ((await line.check()) === 'offline') return;
+    restorePush(cloud);
+    await resync();
+  }
+  // An expired session comes back a while after the network does: only then is there something to pull.
+  onSession = async () => {
+    if ((await line.check()) === 'back') await resync();
+  };
+  line.check();
+  restorePush(cloud);
   const inChat = () => pageFromHash() === 'chat';
   cloud.onChange(
     createCoalescer({
@@ -128,9 +148,10 @@ function showApp(user) {
   );
   keepFresh({ mayReload: () => pageFromHash() !== 'pair' && !document.activeElement?.matches?.('input, textarea, select') });
   window.addEventListener('hashchange', () => show(pageFromHash()));
-  window.addEventListener('online', resync);
+  window.addEventListener('online', comeBack);
+  window.addEventListener('offline', () => line.check());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') resync();
+    if (document.visibilityState === 'visible') comeBack();
   });
 }
 
@@ -146,6 +167,7 @@ async function boot() {
     setTimeout(async () => {
       if (u) {
         showApp(u);
+        onSession();
       } else if (shownUser) {
         // Signed out elsewhere or the session was revoked: drop the cached copy.
         shownUser = null;
@@ -154,7 +176,7 @@ async function boot() {
       }
     }, 0);
   });
-  const user = await cloud.user();
+  const user = await cloud.opening();
   if (user) showApp(user);
   else {
     keepPairLink();

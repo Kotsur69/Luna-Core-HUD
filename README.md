@@ -7,7 +7,44 @@ center, clickable action buttons on the left, and a status monitor on the right.
 It adds control and visibility **without spending a single extra token** — it never
 injects prompts or touches the `claude` binary.
 
-> **Current release: v0.43.1 — Account switches keep the live conversation.**
+> **Current release: v0.44.0 — Let Opus decide, pair by QR code, half the CPU.**
+> - Memory inbox: "Let Opus decide" approves, rejects and tidies everything
+>   that waits. What it is not sure of stays with you, and every decision
+>   can be undone for 14 days. Optional once a day, off by default
+> - Pair a phone by scanning a QR code
+> - Starting LunaCore twice shows the window that is already running
+> - Less than half the CPU while Claude works, almost none for background
+>   checks
+> - A long transcript no longer freezes the window
+> - Fix: An unreadable or locked file never counts as an empty one, so sync
+>   cannot delete to-dos or settings because of it
+> - Fix: No synced entry is skipped when two PCs save at the same moment,
+>   and older gaps are filled in once a week
+> - Fix: A full to-do list refuses card 201 instead of dropping one
+> - Fix: God Mode and Luna's Work: no lost side of a conflict, no rollback
+>   after a crashed playtest, Stop really stops, and no .env is committed by
+>   mistake
+> - Fix: File links open your editor on Windows
+> - Fix: Bills with payday 29-31 count once; a new due day keeps the past
+>   calendar events
+> - Fix: A restarted tab notices the next approval prompt
+> - Fix: The usage meter reads a Claude profile, once per refresh
+> - Fix: Forms keep what you typed, hidden fields are hidden, Tab stays
+>   inside a dialog
+> - Fix: The Media Deck works in the installed app
+> - Fix: An interview tab also goes on with whichever Claude account is free
+>   first
+> - Phone: the to-do page fits the screen
+> - Phone: opens offline with your saved data
+> - Phone: alerts come back by themselves after the phone lost them
+> - Phone: Approve and Stop no longer wait behind a slow command
+> - Phone: a chat can be resumed after the PC host restarted
+> - Update all your PCs together: an older version can still sync wrong
+>   deletions
+> - macOS: closing the window now quits LunaCore, as on Windows (not tested
+>   on a Mac)
+>
+> **v0.43.1 — Account switches keep the live conversation.**
 > - Fix: wait out the limit and go on, without opening Rewind
 > - Fix: notice when a moved tab did not come back
 > - Fix: read transcripts over 512 MB instead of going blind
@@ -1067,7 +1104,7 @@ correlations on the Week tab are computed locally with no model at all.
 | Settings overlay (Ctrl+L) | Ctrl+L / chip overlay (`termcustom.js`) → `getUiPrefs()`/`setUiPrefs()` (same `ui:get`/`ui:set` channel above). Two sections: **terminal appearance** — 10 `term*` keys, global not per-tab → `applyTerminalAppearance()` sets `term.options.*` on every tab (font/cursor/scrollback; needs `allowTransparency: true` at construction or alpha is ignored), composes background opacity into `theme.background`, writes CSS var `--term-blur` for the `backdrop-filter` on `.terminal__pane`, and a custom background image (`termBgImage`, a `data:` URI — CSP's `img-src` allows nothing else — via the new IPC `termcustom:pickBgImage`, which opens a native file dialog and reads the file **in main**, renderer never touches fs); and **sound & startup** — the sound toggle/volume/keystroke-variant/"all done"-minutes/read-output controls and the boot-sequence toggle, moved here from the left `appearance` panel (2026-08-13) to declutter it |
 | Boot sequence | renderer-only overlay: CSS drives every pixel of motion, JS only stamps `animation-delay` on the log rows and removes the node. No IPC, no PTY, no tokens |
 | Sound/voice feedback | UI event → `sfx.*()`/`voice.*()` (renderer, throttled) → IPC `sound:play` `{key, opts}` → `resolveSoundFile()` (`config/sounds.json`) → `soundManager.play()` (persistent `mpv --idle` process, JSON IPC socket) |
-| Clickable `file:line` links | `registerLinkProvider` (`termlinks.js`, `parseFileLinks()`) detects `src/foo.js:123` tokens per line → click → IPC `editor:open` `{sessionId, file, line, col}` → main runs `resolveInRoot(session.cwd, file)` (rejects `..`, absolute-outside, NUL, non-file) → `buildEditorInvocation()` (`config/editor.json`: `command` + `args` with `{file}`/`{line}`/`{col}`, or `""` → `$VISUAL`/`$EDITOR` `+line`) → `spawn(cmd, args, {shell:false, detached})`. No PTY write, no network |
+| Clickable `file:line` links | `registerLinkProvider` (`termlinks.js`, `parseFileLinks()`) detects `src/foo.js:123` tokens per line → click → IPC `editor:open` `{sessionId, file, line, col}` → main runs `resolveInRoot(session.cwd, file)` (rejects `..`, absolute-outside, NUL, non-file) → `buildEditorInvocation()` (`config/editor.json`: `command` + `args` with `{file}`/`{line}`/`{col}`, or `""` → `$VISUAL`/`$EDITOR` `+line`) → `editorLaunch.js` starts it (args array, `shell:false`; a Windows `.cmd` launcher such as `code.cmd` through the system `cmd.exe` with every argument quoted). No editor: the file is shown in its folder, never opened with the OS default. No PTY write, no network |
 
 The Context Window % divides live `usage` tokens by the window
 [`src/models.js`](src/models.js) reports for the detected model — **not** a fixed

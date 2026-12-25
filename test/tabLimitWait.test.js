@@ -284,3 +284,30 @@ test('a tab that moves on while the process list is read is left alone, and look
   await first;
   assert.deepEqual(continued, []);
 });
+
+test('three accounts out, the tab ended on the last one: it goes on with whichever resets first', async (t) => {
+  const h = makeHarness(t);
+  const c = h.accounts.add('C', fakeToken('c')).id;
+  const tab = h.openTab('s1', UUID_1, { accountId: c });
+  // A ran out first in the morning, then B, then C, where the tab stopped.
+  h.accounts.markLimited(h.a, NOW + HOUR);
+  h.accounts.markLimited(h.b, NOW + 2 * HOUR);
+  h.accounts.markLimited(c, NOW + 5 * HOUR);
+  assert.equal(h.accounts.freeAccount(), null);
+  assert.equal(h.wait.hold(tab, NOW + 5 * HOUR), true);
+
+  await h.lookAt(NOW + HOUR - 1000);
+  assert.deepEqual(h.launches, []);
+  await h.lookAt(NOW + HOUR + 1000);
+  assert.deepEqual(h.launches.map((l) => l.accountId), [h.a], 'not C, which resets four hours later');
+  assert.ok(h.launches[0].command.endsWith(`--resume ${UUID_1}`), 'the same conversation');
+});
+
+test('only a God Mode worker is left to its run: the design-pack interview waits like any tab', () => {
+  const { hasGodModeMarker, godModeTask } = require('../src/orchestraFollowupsLaunch');
+  assert.equal(hasGodModeMarker(null), false);
+  assert.equal(hasGodModeMarker({ briefPath: 'x' }), false, 'lunasworkipc.js startInterview');
+  assert.equal(hasGodModeMarker(godModeTask({ briefPath: 'x' }, { runId: 'r1', packageId: 'p1', followups: false })), true);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.match(main, /hasOwner: \(session\) => hasGodModeMarker\(session\.launchTask\) \|\| orchestraRuns\.ownsSession\(session\.id\)/);
+});

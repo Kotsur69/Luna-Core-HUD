@@ -164,8 +164,8 @@ export function powerBanner(plan, { onCancel }) {
     box.append(line, btn);
     if (Number.isFinite(state.at)) {
       const timer = setInterval(() => {
-        if (!line.isConnected) clearInterval(timer);
-        else line.textContent = powerText(kind, state);
+        if (line.isConnected) line.textContent = powerText(kind, state);
+        if (!line.isConnected || Date.now() >= state.at) clearInterval(timer);
       }, COUNTDOWN_TICK_MS);
     }
   }

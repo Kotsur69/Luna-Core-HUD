@@ -4,7 +4,8 @@
 // docs/done_docs/DONE_CLOUD_SYNC_PLAN.md phase 4a. Same rules as src/cloudsync.js on a PC:
 //
 //   pull   sync_units where scope = s and rev > cursor, pages of PAGE
-//          -> cloudrows.applyRows -> the scope's mirror in IndexedDB
+//          -> cloudrows.applyRows -> the scope's mirror in IndexedDB;
+//          every 7 days from rev 0 (scopepull.js)
 //   write  units via push_units (the server decides newest-wins), then
 //          pull: the mirror only ever holds what the server holds, so a
 //          write that lost to a newer one on another PC never shows as saved
@@ -12,6 +13,13 @@
 // Login: GitHub through Supabase, PKCE, redirect back to this page. The
 // session lives in supabase-js storage; logout also wipes the local mirror.
 // Rows are untrusted: views validate them (todomodel.js) before rendering.
+//
+// Three questions about that session, never to be mixed up:
+//   user()      a session the server takes right now, or null
+//   account()   whose data this device holds, also offline with an expired
+//               token (keptsession.js): cached reads and the outbox
+//   signedIn()  user() for a call to the server; throws 'offline' or
+//               'logged-out', so an expired session never sends anything
 //
 // snapshots(kind) reads every PC's `snapshots` row of a kind (phase 4c; the
 // phone writes none) and keeps the last answer in IndexedDB for offline use.
@@ -30,15 +38,17 @@ import rows from '../../src/cloudrows.js';
 import * as idb from './idb.js';
 import * as hostkey from './hostkey.js';
 import * as outbox from './outbox.js';
+import { sessionKey, keptSession, forgetSession } from './keptsession.js';
+import { PAGE, pullScope, fullPullDue } from './scopepull.js';
+import { dropPush } from './push.js';
 import { PLACE_KEY } from './weather.js';
 
 /** This device in sync_units.machine (missionledgersync MACHINE_RE). */
 export const MACHINE = 'iPhone';
-const PAGE = 1000;
 /** The server's per-call cap (push_units rejects more than 500 units). */
 const PUSH_MAX = 500;
-/** A runaway pull (a bug, a hostile server) stops here instead of looping. */
-const MAX_PAGES = 100;
+/** An expired token is refreshed within this, or the app goes on as offline. */
+const REFRESH_WAIT_MS = 5000;
 const COLUMNS = 'key,value,u,deleted_at,rev,machine';
 const SNAPSHOT_KINDS = new Set(['news', 'ledger', 'yazio', 'usage', 'repos', 'godmode', 'host']);
 /** cloudsnapshots.js MAX_ROWS: more machines than Mati will ever own. */
@@ -61,23 +71,47 @@ export function cloudConfig(env = import.meta.env) {
 
 /**
  * @param {{url: string, publishableKey: string}} config
- * @param {{onPending?: (n: number) => void, onRejected?: () => void}} [hooks]
+ * @param {{onPending?: (n: number) => void, onRejected?: () => void, refreshWaitMs?: number}} [hooks]
  *   onPending: units waiting to be sent changed; onRejected: the server refused queued units (dropped)
  */
-export function createCloud(config, { onPending = () => {}, onRejected = () => {} } = {}) {
+export function createCloud(config, { onPending = () => {}, onRejected = () => {}, refreshWaitMs = REFRESH_WAIT_MS } = {}) {
+  const storageKey = sessionKey(config.url);
   const client = createClient(config.url, config.publishableKey, {
-    auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey },
   });
   const pulling = new Map();
   /** Bumped on logout: a pull from before it never writes to IndexedDB again. */
   let generation = 0;
 
+  /** The user of a session the server takes now, or null: logged out, or its token can't be refreshed. */
   async function user() {
-    const { data } = await client.auth.getSession();
-    return data.session ? data.session.user : null;
+    const live = () => client.auth.getSession().then(({ data }) => (data.session ? data.session.user : null));
+    const kept = keptSession(storageKey);
+    if (kept && !kept.needsRefresh) return live();
+    if (navigator.onLine === false) return null;
+    if (!kept) return live(); // a login just coming back with its ?code=, or none
+    // supabase-js retries a refresh for 25 s; the page must not wait that long.
+    return Promise.race([live(), new Promise((resolve) => setTimeout(() => resolve(null), refreshWaitMs))]);
+  }
+
+  /** The user whose data this device holds, or null. Gone once the server refused the session. */
+  const account = () => keptSession(storageKey)?.user || null;
+
+  /** Who to open the app for: also offline, but not once the server refused the session. */
+  const opening = async () => (await user()) || account();
+
+  /** Whether a call to the server can go out now (line.js shows it). */
+  const reachable = async () => navigator.onLine !== false && Boolean(await user());
+
+  /** The user for a call to the server. Throws 'offline' or 'logged-out'. */
+  async function signedIn() {
+    const u = await user();
+    if (u) return u;
+    throw new Error(account() ? 'offline' : 'logged-out');
   }
 
   const stateKey = (uid, scope) => `scope:${uid}:${scope}`;
+  const fullKey = (uid, scope) => `full:${uid}:${scope}`;
   const outKey = (uid, scope) => `out:${uid}:${scope}`;
 
   const waiting = new Map();
@@ -112,7 +146,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
   const shown = (s, box) => ({ ...s, mirror: outbox.overlay(s.mirror, box), pending: Object.keys(box).length });
 
   async function state(scope) {
-    const u = await user();
+    const u = account();
     if (!u) return shown(emptyScope(), {});
     const s = (await idb.get(stateKey(u.id, scope))) || emptyScope();
     return shown(s, (await idb.get(outKey(u.id, scope))) || {});
@@ -145,8 +179,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   async function pullOnce(scope) {
     const gen = generation;
-    const u = await user();
-    if (!u) throw new Error('logged-out');
+    const u = await signedIn();
     if (WRITE_SCOPES.includes(scope)) {
       // A push that can't go out (offline, 5xx) must not stop the read: the
       // units stay queued and `pending` shows them.
@@ -154,23 +187,26 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
         if (err.message !== 'push-failed') throw err;
       });
     }
-    let s = (await idb.get(stateKey(u.id, scope))) || emptyScope();
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const { data, error } = await client
-        .from('sync_units')
-        .select(COLUMNS)
-        .eq('scope', scope)
-        .gt('rev', s.cursor)
-        .order('rev', { ascending: true })
-        .limit(PAGE);
-      if (error || !Array.isArray(data)) throw new Error('pull-failed', { cause: error });
-      // Logged out while this page was on its way: never write it back.
-      if (gen !== generation) throw new Error('logged-out');
-      if (!data.length) break;
-      s = rows.applyRows(s, data);
-      await idb.put(stateKey(u.id, scope), s);
-      if (data.length < PAGE) break;
-    }
+    const { state: s, full } = await pullScope({
+      state: (await idb.get(stateKey(u.id, scope))) || emptyScope(),
+      due: fullPullDue(await idb.get(fullKey(u.id, scope)), Date.now()),
+      read: async (from) => {
+        const { data, error } = await client
+          .from('sync_units')
+          .select(COLUMNS)
+          .eq('scope', scope)
+          .gt('rev', from)
+          .order('rev', { ascending: true })
+          .limit(PAGE);
+        if (error || !Array.isArray(data)) throw new Error('pull-failed', { cause: error });
+        // Logged out while this page was on its way: never write it back.
+        if (gen !== generation) throw new Error('logged-out');
+        return data;
+      },
+      save: (next) => idb.put(stateKey(u.id, scope), next),
+      stop: (err) => err.message === 'logged-out',
+    });
+    if (full && gen === generation) await idb.put(fullKey(u.id, scope), Date.now());
     if (!WRITE_SCOPES.includes(scope)) return shown(s, {});
     return shown(s, await mutate(u.id, scope, (box) => outbox.prune(box, s.mirror)));
   }
@@ -199,7 +235,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
    */
   async function write(scope, units) {
     if (!WRITE_SCOPES.includes(scope)) throw new Error('bad-scope');
-    const u = await user();
+    const u = account();
     if (!u) throw new Error('logged-out');
     await mutate(u.id, scope, (box) => outbox.enqueue(box, Array.isArray(units) ? units : [units]));
     try {
@@ -213,7 +249,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** Units waiting to be sent, all scopes (also refreshes the onPending count). */
   async function pending() {
-    const u = await user();
+    const u = account();
     if (!u) return 0;
     let n = 0;
     for (const scope of WRITE_SCOPES) {
@@ -250,8 +286,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
   async function snapshots(kind) {
     if (!SNAPSHOT_KINDS.has(kind)) throw new Error('bad-kind');
     const gen = generation;
-    const u = await user();
-    if (!u) throw new Error('logged-out');
+    const u = await signedIn();
     const { data, error } = await client
       .from('snapshots')
       .select('machine,data,updated_at')
@@ -267,7 +302,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** The last snapshots(kind) answer kept on this device, or []. */
   async function cachedSnapshots(kind) {
-    const u = await user();
+    const u = account();
     return (u && (await idb.get(snapKey(u.id, kind)))) || [];
   }
 
@@ -282,8 +317,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
   async function google(body) {
     if (!body || !GOOGLE_ACTIONS.has(body.action)) throw new Error('bad-request');
     const gen = generation;
-    const u = await user();
-    if (!u) throw new Error('logged-out');
+    const u = await signedIn();
     const { data, error } = await client.functions.invoke('google', { body });
     if (gen !== generation) throw new Error('logged-out');
     if (error) {
@@ -308,7 +342,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** The last good google({action}) answer on this device: {at, data} or null. */
   async function cachedGoogle(action) {
-    const u = await user();
+    const u = account();
     return (u && (await idb.get(googleKey(u.id, action)))) || null;
   }
 
@@ -318,7 +352,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** Offers a passkey to a host: {host, label, credential_id, public_key, commitment} -> row id. */
   async function pairOffer(req) {
-    if (!(await user())) throw new Error('logged-out');
+    await signedIn();
     const { data, error } = await client.from('host_pairings').insert(req).select('id').single();
     if (error || !data || typeof data.id !== 'string') throw new Error('pair-failed', { cause: error });
     return data.id;
@@ -353,7 +387,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** A signed command ({command, sig, grant} from hostkey.signCommand) -> its row id. */
   async function hostCommand({ command, sig, grant }) {
-    if (!(await user())) throw new Error('logged-out');
+    await signedIn();
     const row = {
       host: command.host,
       kind: command.kind,
@@ -377,6 +411,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** One session's events after `afterSeq`, raw (hostmodel.js parses). */
   async function hostEvents(sessionId, afterSeq = -1) {
+    await signedIn();
     const { data, error } = await client
       .from('host_events')
       .select(EVENT_COLUMNS)
@@ -390,6 +425,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
 
   /** The newest status events of all sessions, raw: the session list. */
   async function hostSessions() {
+    await signedIn();
     const { data, error } = await client
       .from('host_events')
       .select(EVENT_COLUMNS)
@@ -400,9 +436,17 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
     return data;
   }
 
+  /** Whether the server still holds this push subscription (the push function drops a dead one). */
+  async function hasPush(endpoint) {
+    await signedIn();
+    const { data, error } = await client.from('push_subscriptions').select('id').eq('endpoint', endpoint).limit(1);
+    if (error || !Array.isArray(data)) throw new Error('push-failed', { cause: error });
+    return data.length > 0;
+  }
+
   /** Stores this phone's push subscription (H4); the same endpoint is kept once. */
   async function savePush({ endpoint, p256dh, auth }) {
-    if (!(await user())) throw new Error('logged-out');
+    await signedIn();
     const { error } = await client.from('push_subscriptions').upsert({ endpoint, p256dh, auth }, { onConflict: 'user_id,endpoint', ignoreDuplicates: true });
     if (error) throw new Error('push-failed', { cause: error });
   }
@@ -423,12 +467,16 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
     generation++;
     try {
       await client.removeAllChannels().catch(() => {});
-      await client.auth.signOut({ scope: 'local' });
+      if (await user()) await client.auth.signOut({ scope: 'local' });
     } finally {
+      // supabase-js keeps a session it could not end (offline): this device forgets it anyway.
+      forgetSession(storageKey);
       // An outbox write already under the lock finishes before the wipe.
       await outboxLock;
       // The host session key goes first: wipe() also drops it from memory.
       await hostkey.wipe().catch(() => {});
+      // Not when the session ended by itself: the same user logs in again and keeps the alerts.
+      if (!keepQueued) await dropPush().catch((err) => console.error('[cloud] push subscription not ended:', (err && err.name) || 'error'));
       await (keepQueued ? idb.clearExcept('out:') : idb.clear());
       try {
         localStorage.removeItem(PICK_KEY);
@@ -439,7 +487,16 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
     }
   }
 
-  const onAuth = (fn) => client.auth.onAuthStateChange((event, session) => fn(session ? session.user : null));
+  /**
+   * `fn` gets the user on a login or refresh, null once signed out. Offline, an
+   * expired session is reported without a session too: that is no sign-out, and
+   * main.js would wipe the cache for it.
+   */
+  const onAuth = (fn) =>
+    client.auth.onAuthStateChange((event, session) => {
+      if (session) fn(session.user);
+      else if (event === 'SIGNED_OUT' || !account()) fn(null);
+    });
 
-  return { user, state, pull, write, pending, flushAll, onChange, snapshots, cachedSnapshots, google, cachedGoogle, pairOffer, pairRead, pairReveal, hostCommand, hostCommandRead, hostEvents, hostSessions, savePush, login, logout, onAuth };
+  return { user, opening, reachable, state, pull, write, pending, flushAll, onChange, snapshots, cachedSnapshots, google, cachedGoogle, pairOffer, pairRead, pairReveal, hostCommand, hostCommandRead, hostEvents, hostSessions, hasPush, savePush, login, logout, onAuth };
 }

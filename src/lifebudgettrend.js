@@ -15,7 +15,7 @@
 
 'use strict';
 
-const { round2, ymd, prevMonth, addDays, periodFor, billMonth, sumBy, categoryOf } = require('./lifebudgetdates');
+const { round2, ymd, prevMonth, addDays, periodFor, billMonths, sumBy, categoryOf } = require('./lifebudgetdates');
 
 const USUAL_PERIODS = 3;
 const TREND_PERIODS = 12;
@@ -50,12 +50,12 @@ function billTotals(budget, p) {
   let fixed = 0;
   let savings = 0;
   for (const b of budget.bills) {
-    const month = billMonth(b, budget.income.payday, p);
-    if (!month) continue;
-    const pay = (budget.payments[month] || {})[b.id];
-    const amount = pay ? pay.amount : p.isPast ? 0 : b.expected;
-    if (b.kind === 'saving') savings += amount;
-    else fixed += amount;
+    for (const month of billMonths(b, p)) {
+      const pay = (budget.payments[month] || {})[b.id];
+      const amount = pay ? pay.amount : p.isPast ? 0 : b.expected;
+      if (b.kind === 'saving') savings += amount;
+      else fixed += amount;
+    }
   }
   const deposited = sumBy(budget.deposits.filter((d) => d.date >= p.start && d.date <= p.end), (d) => d.amount);
   return { fixed: round2(fixed), savings: round2(savings + deposited) };

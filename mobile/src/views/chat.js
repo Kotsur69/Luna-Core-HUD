@@ -16,7 +16,7 @@ import { h, icon, ICONS } from '../dom.js';
 import { t } from '../i18n.js';
 import { createRunner } from './hostrun.js';
 import { rememberLabel, readLabels } from '../sessionlabels.js';
-import { hostList, chatModel, sessionRepo, pickerNames, insertName, sessionLight } from '../hostmodel.js';
+import { hostList, chatModel, sessionRepo, pickerNames, insertName, sessionLight, resumePayload } from '../hostmodel.js';
 
 const MAX_EVENTS = 5000;
 /** cloud.js EVENTS_PAGE: a full page means more rows wait. */
@@ -174,7 +174,7 @@ export function mountChat(main, { cloud, toast, route, setHeader }) {
     if (!hostsKnown || foreign || (live && !text)) return;
     const r = live
       ? await run(machine, 'chat.send', { sessionId, text })
-      : await run(machine, 'chat.resume', { sessionId, ...(text ? { prompt: text } : {}) });
+      : await run(machine, 'chat.resume', resumePayload(hosts, { host: machine, sessionId, label: readLabels()[sessionId], text }));
     if (!r) return;
     input.value = '';
     grow();

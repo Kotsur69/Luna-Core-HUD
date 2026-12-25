@@ -19,6 +19,7 @@ import { t, machineLabel } from './util.js';
 import { el, bucket, button, armedButton, field, input, bar, lang } from './lifeui.js';
 import { stackedBars } from './lifecharts.js';
 import { kcalState, goalShare, weightProgress, weekStats } from './lifebodyview.js';
+import { keepFocus } from './keepfocus.js';
 
 const KCAL_COLOR = 'var(--life-planned)';
 const MACROS = [
@@ -38,6 +39,9 @@ let root = null;
 // When the last answer arrived (not data.fetchedAt: another PC's copy can be old by nature).
 let loadedAt = 0;
 let watching = false;
+// The sign-in card, kept over redraws so nobody loses what they are typing:
+// {sec, email, password, lang}. Null while signed in.
+let signIn = null;
 
 const n0 = (n) => new Intl.NumberFormat(lang(), { maximumFractionDigits: 0 }).format(n);
 const kg = (n) => `${new Intl.NumberFormat(lang(), { maximumFractionDigits: 1 }).format(n)} kg`;
@@ -87,11 +91,25 @@ function watch() {
 
 // --- not connected ----------------------------------------------------------------
 
+/** The one sign-in card; another UI language gets a new one with the same text in it. */
+function signInCard() {
+  if (signIn && signIn.lang === lang()) return signIn.sec;
+  const before = signIn;
+  signIn = connectCard();
+  if (before) {
+    signIn.email.value = before.email.value;
+    signIn.password.value = before.password.value;
+  }
+  return signIn.sec;
+}
+
 function connectCard() {
   const card = bucket('life.body.connect', 'life-body__connect');
   const form = el('form', 'life-form');
   const email = input({ type: 'email', maxlength: '254', autocomplete: 'off' });
   const password = input({ type: 'password', maxlength: '200', autocomplete: 'off' });
+  email.dataset.focusKey = 'life-body-email';
+  password.dataset.focusKey = 'life-body-password';
   const go = el('button', 'pad-send life-form__go', t('life.body.connectGo'));
   go.type = 'submit';
   const row = el('div', 'life-form__row');
@@ -123,7 +141,7 @@ function connectCard() {
     }
   });
   card.body.append(el('p', 'hint', t('life.body.connectHint')), form, el('p', 'hint', t('life.body.privacy')));
-  return card.sec;
+  return { sec: card.sec, email, password, lang: lang() };
 }
 
 // --- connected --------------------------------------------------------------------
@@ -271,7 +289,7 @@ function peerView(wrap) {
   row.append(acts);
   wrap.append(row);
   bodyCards(wrap);
-  wrap.append(connectCard());
+  wrap.append(signInCard());
 }
 
 // --- shell ------------------------------------------------------------------------
@@ -301,10 +319,15 @@ function bodyCards(wrap) {
 }
 
 function draw() {
+  if (body.connected) signIn = null;
+  keepFocus(root, redrawTab);
+}
+
+function redrawTab() {
   const wrap = el('div', 'life-body');
   if (body.phase === 'idle') wrap.append(el('p', 'hint', t('life.body.loading')));
   else if (!body.connected && body.data && body.from) peerView(wrap);
-  else if (!body.connected) wrap.append(connectCard());
+  else if (!body.connected) wrap.append(signInCard());
   else connectedView(wrap);
   root.replaceChildren(wrap);
 }
