@@ -226,6 +226,7 @@ module.exports = {
   createGitPool,
   isShareable,
   laneOf,
+  subcommandIndex,
   runPooledGit: sharedPool.run,
   withGitSlot: sharedPool.withSlot,
   forgetPooledReads: sharedPool.forgetReads,

@@ -157,9 +157,12 @@ function planCard(card) {
   return out;
 }
 
+// What a build cancelled by Stop returns: handled like a God Mode kill.
+const STOPPED = Object.freeze({ ok: false, error: 'stopped', killed: true });
+
 /**
  * God Mode runs one plan per project (orchestraRegistry.js): view, planWait
- * and cancelPlanWait take the build's projectId; launch and finishRun find
+ * and cancelPlanWait and halt take the build's projectId; launch and finishRun find
  * the run by the planId in their payload.
  * @param {{orchestra:{makePlan:Function, launch:Function, cancelPlanWait:(projectId:string)=>unknown,
  *   view?:(projectId:string)=>object|null, planWait?:(projectId:string)=>object|null, finishRun?:Function},
@@ -222,10 +225,44 @@ function createGodModeBuilder(deps) {
   /** Merges what the interrupted run pushed (self-check gate included); open cards wait for the next iteration. */
   async function finishInterrupted(view) {
     active.planId = view.id;
+    const ctx = active;
     const fin = await deps.orchestra.finishRun({ planId: view.id, integration: 'merge' });
+    if (ctx.cancelled) return STOPPED;
     if (!isObj(fin) || !fin.ok) return { ok: false, error: (isObj(fin) && fin.error) || 'failed' };
     const plan = isObj(fin.plan) ? fin.plan : {};
     return { ok: true, resumed: true, planId: view.id, killed: false, integration: isObj(plan.integration) ? plan.integration : {}, plan };
+  }
+
+  /** God Mode's kill (and abort of a merge in flight) for exactly this plan; false when it is not that project's. */
+  function haltRun(projectId, planId) {
+    if (!planId || typeof deps.orchestra.halt !== 'function') return false;
+    const view = typeof deps.orchestra.view === 'function' ? deps.orchestra.view(projectId) : null;
+    if (!isObj(view) || view.id !== planId) return false;
+    return deps.orchestra.halt(projectId, planId) === true;
+  }
+
+  /**
+   * Stop: ends the running or parked build so that nothing merges afterwards.
+   * `planId` is the controller's record, for a run restored after a restart
+   * that no build of this session holds. Never called when a run just ends.
+   * @param {{projectId:string, planId?:string|null}} opts
+   * @returns {boolean} whether a build or a God Mode run was stopped
+   */
+  function cancel({ projectId, planId }) {
+    if (parkedFinal && parkedFinal.projectId === projectId) parkedFinal = null;
+    const ctx = active && active.projectId === projectId ? active : null;
+    if (!ctx) return haltRun(projectId, planId);
+    ctx.cancelled = true;
+    // Still planning: a wait for the planner must not wake up and re-plan.
+    if (!ctx.planId) deps.orchestra.cancelPlanWait(projectId);
+    // Not planned yet: the plan from before a restart may still be counting down.
+    haltRun(projectId, ctx.planId || planId);
+    if (ctx.parked) {
+      ctx.settle({ planId: ctx.planId, killed: true });
+      if (active === ctx) active = null;
+      parkedFinal = null;
+    }
+    return true;
   }
 
   /** Why makePlan did not give a plan, in the controller's terms. */
@@ -281,6 +318,8 @@ function createGodModeBuilder(deps) {
       parked: false,
       // The last usage reset the whole run waited for (onChange), or null.
       sawLimit: null,
+      // Stop was pressed (cancel): nothing more is launched or reported.
+      cancelled: false,
     };
     ctx.settle = (result) => settleRun(ctx, result);
     active = ctx;
@@ -318,6 +357,7 @@ function createGodModeBuilder(deps) {
         // Only a Unity build carries the key: every other plan is made exactly as before.
         ...(unity ? { ownership: scene.sceneOwnership() } : {}),
       });
+      if (ctx.cancelled) return STOPPED;
       if (!isObj(made) || !made.ok) return planFailure(made);
       active.planId = made.plan.id;
       if (typeof opts.onPlan === 'function') opts.onPlan(made.plan.id);
@@ -329,6 +369,11 @@ function createGodModeBuilder(deps) {
         // Approve fixes the agy profile for the run (orchestraAgy.approveAgyProfile).
         ...(agy ? { workers: AGY_MODEL } : {}),
       });
+      if (ctx.cancelled) {
+        // Stop came in while launching: the run exists only now.
+        haltRun(ctx.projectId, ctx.planId);
+        return STOPPED;
+      }
       if (!isObj(launched) || !launched.ok) return { ok: false, error: (isObj(launched) && launched.error) || 'failed' };
       return await awaitRun(ctx);
     } catch (err) {
@@ -606,6 +651,7 @@ function createGodModeBuilder(deps) {
 
   return {
     build,
+    cancel,
     onChange,
     workerSettings,
     workerTools,

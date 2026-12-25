@@ -750,9 +750,10 @@ function createFinalizer(deps) {
    * @returns {boolean}
    */
   function abort(error = 'aborted') {
-    if (!running || !inFlight) return false;
+    if (!running) return false;
     // Aborted by hand: the board is freed, no queued second pass starts.
     again = false;
+    if (!inFlight) return false;
     inFlight.stop({ ok: false, error: typeof error === 'string' && error ? error.slice(0, 64) : 'aborted' });
     return true;
   }

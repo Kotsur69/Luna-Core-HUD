@@ -608,3 +608,16 @@ test('this test file holds no secret-shaped literal', () => {
   const log = [`${secrets.COMMIT_MARK}0`, '+++ b/self.js', '@@ -0,0 +1,1 @@', asAdded].join('\n');
   assert.deepEqual(secrets.scanAddedLines(log), []);
 });
+
+test('a run stopped during the verify is not pushed', async () => {
+  const git = fakeGit({ 'rev-list': { ok: true, stdout: '1' } });
+  let stopped = false;
+  const res = await finishPackage(pkg, {
+    isDirImpl: () => true,
+    execImpl: git.execImpl,
+    verifyImpl: async () => ((stopped = true), { ok: true, output: '' }),
+    stopped: () => stopped,
+  });
+  assert.deepEqual([res.ok, res.stage], [false, 'verifyCancelled']);
+  assert.ok(!git.calls.some((c) => c.startsWith('push')));
+});

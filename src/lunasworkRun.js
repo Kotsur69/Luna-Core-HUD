@@ -62,6 +62,9 @@ const MAX_CONFLICT_ITERATIONS = 20;
 const MAX_CONFLICT_FILES = 100;
 const MAX_RECENT_SCORES = 10;
 const MAX_PATH_CHARS = 500;
+const { MAX_DIRTY_PATHS } = require('./lunasworkPutAway');
+// Longer than any path git prints for a checkout on Windows or Linux.
+const MAX_DIRTY_PATH_CHARS = 4096;
 const MAX_TEXT_CHARS = 2000;
 const MAX_REPORT_ITEMS = 100;
 const MAX_ITEMS = 50;
@@ -671,6 +674,11 @@ function cleanLaunch(raw) {
   return inconclusive ? { ...launch, inconclusive } : launch;
 }
 
+function wholeDirtyList(raw) {
+  const fits = (p) => typeof p === 'string' && p.length > 0 && p.length <= MAX_DIRTY_PATH_CHARS;
+  return Array.isArray(raw) && raw.length <= MAX_DIRTY_PATHS && raw.every(fits) ? [...raw] : null;
+}
+
 function cleanCurrent(raw) {
   const c = isObj(raw) ? raw : {};
   const build = cleanSmall(c.build, BUILD_KEYS);
@@ -750,6 +758,14 @@ function restoreRun(raw) {
     profile: settingsStore.validateProfile(raw.profile).profile,
     checkCommand: cleanCommand(raw.checkCommand),
     // Consecutive failed tries of one phase (retried, then STOP).
+    // A checkout sync that failed: no step runs until one worked.
+    checkoutStale: phase !== DONE && raw.checkoutStale === 'sync' ? 'sync' : null,
+    checkoutError: phase !== DONE && typeof raw.checkoutError === 'string' ? raw.checkoutError.slice(0, MAX_PATH_CHARS) : null,
+    // The checkout's uncommitted paths when the run started (and after a hand-back); null = unknown.
+    // A list that cannot be kept whole is unknown: a cut one would stash the user's files.
+    dirtyAtStart: wholeDirtyList(raw.dirtyAtStart),
+    // The iteration whose rollback already put files away.
+    putAwayFor: Number.isInteger(raw.putAwayFor) && raw.putAwayFor >= 0 ? raw.putAwayFor : null,
     failures:
       isObj(raw.failures) && ALL_PHASES.includes(raw.failures.phase) && Number.isInteger(raw.failures.count) && raw.failures.count > 0
         ? { phase: raw.failures.phase, count: raw.failures.count }

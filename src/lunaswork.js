@@ -150,6 +150,7 @@ const {
   playtestEnvironment,
   untouchedPlaytest,
 } = require('./lunasworkRules');
+const { noReportOf, recordInconclusive } = require('./lunasworkNoReport');
 const { AGY_MODEL } = require('./claudeModels');
 const { isAgyModel } = require('./workerModels');
 const { syncMailReplies } = require('./lunasworkMailReplies');
@@ -1279,28 +1280,76 @@ function createLunasWork(deps) {
    * The merge went to origin from God Mode's integration worktree; the
    * project checkout (where the app runs and builders branch from) is
    * fast-forwarded to it, or the next lap would test and build stale code.
+   * A failure is remembered on the run (checkoutStale), so the loop does not
+   * go on until a sync worked. `reason` 'rollback' also puts away the files
+   * that became dirty during the run (src/lunasworkPutAway.js), on that first
+   * attempt only: a retry only tries the fast-forward, so what the user edits
+   * while the run is paused is never touched.
+   * @param {'sync'|'rollback'} [reason]
+   * @returns {Promise<boolean>} whether the checkout is up to date
    */
-  async function syncCheckout() {
-    if (!deps.syncCheckout) return;
+  async function syncCheckout(reason = 'sync') {
+    if (!deps.syncCheckout) return true;
+    const rollback = reason === 'rollback' && run.putAwayFor !== run.iteration;
     // The only step here that rewrites the checkout's files (God Mode merges and the
     // rollback's reverts happen in worktrees): a Unity editor is parked around the
     // fast-forward (src/lunasworkEditorPark.js), so no "modified externally" dialog
-    // blocks it. syncCheckout calls aroundChange only when HEAD will move.
+    // blocks it. syncCheckout calls aroundChange only when files will change.
     const aroundChange = (step) => withParkedEditor({ editor: parkedEditor(), log, onPark: recordPark }, step);
+    // Without the list of what was dirty at the start nothing can be told apart: nothing is put away.
+    const putAway = rollback && Array.isArray(run.dirtyAtStart)
+      ? { baseline: run.dirtyAtStart, label: `LunaCore rollback ${run.id} iteration ${run.iteration}` }
+      : null;
+    // Saved before the attempt: a restart must not stash a second time.
+    if (putAway) update({ putAwayFor: run.iteration });
+    let failed = null;
     try {
-      const res = await deps.syncCheckout(run.repoPath, { aroundChange });
-      if (isObj(res) && res.ok === false) logEvent(`checkout not updated: ${String(res.detail || 'failed').slice(0, 200)}`);
-      if (isObj(res) && res.ok === true && Array.isArray(res.displaced) && res.displaced.length) {
-        logEvent(`checkout updated; moved files the editor wrote on its own aside (kept in .git/lunacore-displaced): ${res.displaced.slice(0, 5).join(', ').slice(0, 200)}`);
-      }
-      if (isObj(res) && res.ok === true && Array.isArray(res.carried) && res.carried.length) {
-        logEvent(`checkout updated; lines appended to ${res.carried.slice(0, 5).join(', ').slice(0, 200)} were carried over (next pack commit)`);
-      }
-      if (isObj(res) && res.ok === true && Array.isArray(res.kept) && res.kept.length) {
-        logEvent(`checkout updated, but the appended lines of ${res.kept.slice(0, 5).join(', ').slice(0, 200)} could not be written back: kept in .git/lunacore-displaced`);
-      }
+      const res = await deps.syncCheckout(run.repoPath, { aroundChange, ...(putAway ? { putAway } : {}) });
+      if (isObj(res) && res.ok === false) failed = String(res.detail || 'failed').slice(0, 200);
+      logSynced(res);
     } catch (err) {
-      logEvent(`checkout not updated: ${errText(err).slice(0, 200)}`);
+      failed = errText(err).slice(0, 200);
+    }
+    if (failed) logEvent(`checkout not updated: ${failed}`);
+    if (failed || run.checkoutStale) update({ checkoutStale: failed ? 'sync' : null, checkoutError: failed });
+    if (!failed && run.checkoutPauses) update({ checkoutPauses: 0 });
+    return !failed;
+  }
+
+  /** What a checkout sync moved, for the run log. */
+  function logSynced(res) {
+    if (!isObj(res)) return;
+    const listed = (v) => (Array.isArray(v) && v.length ? v.slice(0, 5).join(', ').slice(0, 200) : null);
+    const stashed = isObj(res.putAway) ? listed(res.putAway.paths) : null;
+    if (stashed) logEvent(`rollback: put away what the run left uncommitted (git stash list, "${res.putAway.message}"): ${stashed}`);
+    if (res.putAwayError) logEvent(`rollback: uncommitted files left where they are: ${String(res.putAwayError).slice(0, 200)}`);
+    if (res.ok !== true) return;
+    if (listed(res.displaced)) logEvent(`checkout updated; moved files the editor wrote on its own aside (kept in .git/lunacore-displaced): ${listed(res.displaced)}`);
+    if (listed(res.carried)) logEvent(`checkout updated; lines appended to ${listed(res.carried)} were carried over (next pack commit)`);
+    if (listed(res.kept)) logEvent(`checkout updated, but the appended lines of ${listed(res.kept)} could not be written back: kept in .git/lunacore-displaced`);
+  }
+
+  /**
+   * The loop's gate after a failed sync: no step runs on old code. Tries again;
+   * still failing, the run pauses with a notification, and past the shared
+   * pause ceiling it stops.
+   * @returns {Promise<boolean>} whether the step may run
+   */
+  async function freshCheckout() {
+    if (await syncCheckout()) return true;
+    if (!toolGuard.checkoutDown(run.checkoutError)) finish('stop', { stopReason: 'checkoutNotUpdated' });
+    return false;
+  }
+
+  /** The checkout's dirty paths, or null when they cannot be read. */
+  async function dirtyNow(repoPath) {
+    if (!deps.dirtyPaths) return null;
+    try {
+      const paths = await deps.dirtyPaths(repoPath);
+      return Array.isArray(paths) ? paths : null;
+    } catch (err) {
+      log(`[lunaswork] could not read the checkout state: ${errText(err)}`);
+      return null;
     }
   }
 
@@ -1369,18 +1418,20 @@ function createLunasWork(deps) {
     }
     if (env) logEvent(`playtest inconclusive (${env.reason}): ${env.detail.slice(0, 150)} - no score, no rollback`);
     const built = cardBook.builtCards(run.projectId);
+    const asked = !res;
     if (!res) res = await playtestAndStop('explore', checkList(built), run.current.variantTargets);
     if (isLimit(res)) return limited(res, 'playtester');
     logModel('playtester', res.model, res.modelReason);
-    // A pass that never touched the app (no journey, no screenshot) is an environment
-    // failure, not a score of 0: same pause as a failed start, then inconclusive.
-    const untouched = !env && res.ok === true ? untouchedPlaytest(res.report) : null;
-    if (untouched) {
-      if (toolGuard.environmentDown(untouched, 'playtester', run.profile && run.profile.adapter)) {
+    // A pass with no valid report (timeout, crash, bad output), or one that never
+    // touched the app (no journey, no screenshot), is not a score of 0: same pause
+    // as a failed start, then inconclusive. A staging failure never asked anyone.
+    const unplayed = !env && asked ? noReportOf(res) || untouchedPlaytest(res.report) : null;
+    if (unplayed) {
+      if (toolGuard.environmentDown(unplayed, 'playtester', run.profile && run.profile.adapter)) {
         update({ current: { ...run.current, launch: null } });
         return;
       }
-      env = untouched;
+      env = unplayed;
       logEvent(`playtest inconclusive (${env.reason}): ${env.detail.slice(0, 150)} - no score, no rollback`);
     }
     // The detail (e.g. agy's own reason) belongs in the panel, not just the code.
@@ -1562,7 +1613,7 @@ function createLunasWork(deps) {
     const reverted = Array.isArray(r.reverted) ? r.reverted : [];
     const method = r.method === 'tree' ? 'tree' : 'revert';
     logEvent(`rolled back ${r.fromTag} -> ${r.toTag} (method ${method}): ${reverted.length} revert commit(s), ${(r.cards || []).length} card(s)${dataNote}`);
-    await syncCheckout();
+    await syncCheckout('rollback');
     return { rollback: { ...r, ...base, method, reopened: closed } };
   }
 
@@ -1617,14 +1668,17 @@ function createLunasWork(deps) {
     const earlier = run.history.filter((h) => h.n !== run.iteration);
     // B9: quarantined (flaky) journeys never count against the iteration.
     let core = cardFlow.coreJourneys(journeys, earlier.length);
+    const unscored = recordInconclusive(c);
+    // A lap that was played and scored refills the tool-down pause budget.
+    if (!unscored && run.toolDownPauses) update({ toolDownPauses: 0, toolDownTool: null });
     const recordOf = (ok) => ({
       n: run.iteration,
       milestone: milestone || null,
       // An inconclusive playtest (its environment failed) records no score at all: never
       // a 0 that a rollback or the next lap would measure against. Otherwise no gate score
       // (the Critic could not compute one) counts as no progress.
-      score: c.inconclusive ? null : critic.milestone && Number.isFinite(critic.milestone.score) ? critic.milestone.score : 0,
-      ...(c.inconclusive ? { inconclusive: c.inconclusive } : {}),
+      score: unscored ? null : critic.milestone && Number.isFinite(critic.milestone.score) ? critic.milestone.score : 0,
+      ...(unscored ? { inconclusive: unscored } : {}),
       // B1: a card closes once the Playtester confirmed it in the app.
       cardsClosed: c.verify ? c.verify.closed.length : c.build ? (c.build.closed || []).length : 0,
       selfCheck: c.build ? c.build.selfCheck : 'green',
@@ -1752,6 +1806,12 @@ function createLunasWork(deps) {
     try {
       if (!run.handBackRequested) update({ handBackRequested: true });
       emit('wheel');
+      // Whatever is uncommitted now is Mati's: a rollback must not put it away.
+      // Read before the sync; unreadable = nothing is ever put away.
+      if (Array.isArray(run.dirtyAtStart)) {
+        const mine = await dirtyNow(run.repoPath);
+        update({ dirtyAtStart: mine ? [...new Set([...run.dirtyAtStart, ...mine])] : null });
+      }
       // Mati may have pushed from another machine: main first.
       await syncCheckout();
       await readManualWork();
@@ -1789,6 +1849,11 @@ function createLunasWork(deps) {
         }
         // A deadline that passed while the PC slept: its default goes first.
         expireDecisions();
+        if (run.checkoutStale && deps.syncCheckout) {
+          // A sync takes minutes: a Stop or a hand-over meanwhile is read again first.
+          await freshCheckout();
+          continue;
+        }
         await STEPS[run.phase]();
       }
     } catch (err) {
@@ -1867,12 +1932,15 @@ function createLunasWork(deps) {
     const { project, override, profile, checkCommand, scaffold } = checked;
     starting = true;
     let confirmed = true;
+    let dirtyAtStart = null;
     try {
       // Mati sees the commands that will run; the run keeps exactly these.
       if (confirm) {
         const ctx = { projectId: project.id, repoPath: project.repoPath, profile, checkCommand, ...(scaffold ? { scaffold } : {}) };
         confirmed = (await confirm(ctx)) === true;
       }
+      // Read while `starting` still holds off a second start.
+      if (confirmed) dirtyAtStart = await dirtyNow(project.repoPath);
     } finally {
       starting = false;
     }
@@ -1898,6 +1966,8 @@ function createLunasWork(deps) {
       current: emptyCurrent(),
       profile,
       checkCommand,
+      // What is uncommitted now is not the run's to put away at a rollback.
+      dirtyAtStart,
       // LW 2.25: the project's toggles, pinned like the profile.
       toggles: togglesFor(deps.settings(), project.id),
       // Tool kit: the paid tools' spend caps, pinned like the profile.
@@ -2099,14 +2169,34 @@ function createLunasWork(deps) {
   }
 
   /**
-   * The kill switch: the step that is running finishes, then the run ends
-   * with STOP. A run that is waiting ends at once.
+   * Stop during a build: its God Mode run is killed too, or it would resume by
+   * itself after a usage reset, merge and push. With no build call in flight
+   * the cards its workers ticked are opened again here; a running one comes
+   * back killed and stepBuilding accounts for them.
+   */
+  function cancelBuild() {
+    if (!deps.cancelBuild) return;
+    try {
+      const planId = (run.current && run.current.planId) || null;
+      if (!deps.cancelBuild({ projectId: run.projectId, planId }) || (looping && !waitTimer)) return;
+      const ticked = cardBook.ticked(run.projectId, run.current.cards.map((c) => c.at));
+      if (ticked.length) cardBook.reopen(run.projectId, ticked);
+      logEvent(`build cancelled: nothing more is merged${ticked.length ? `; ${ticked.length} card(s) reopened` : ''}`);
+    } catch (err) {
+      logEvent(`the build could not be cancelled: ${errText(err).slice(0, 200)}`);
+    }
+  }
+
+  /**
+   * The kill switch: the step that is running finishes (a build is cancelled),
+   * then the run ends with STOP. A run that is waiting ends at once.
    * @param {string} [reason] one of STOP_CALLERS (the machine guard); anything
    *   else - the IPC passes nothing - is the kill switch
    */
   function stop(reason) {
     if (!active()) return { ok: false, reason: 'no-run', message: "No Luna's Work run is going." };
     requestStop(STOP_CALLERS.includes(reason) ? reason : 'killSwitch');
+    if (run.phase === 'building') cancelBuild();
     if (waitTimer || !looping) finish('stop');
     else emit('stopping');
     return { ok: true, status: status() };
@@ -2180,6 +2270,7 @@ function createLunasWork(deps) {
       maxStepFailures: MAX_STEP_FAILURES,
       // The panel's "unity not ready (5 of 6)" line (lunasworkStatus.js).
       toolDownPauses: run.toolDownPauses,
+      checkoutPauses: run.checkoutPauses,
       maxToolDownPauses: MAX_TOOL_DOWN_PAUSES,
       toolDownTool: run.toolDownTool,
       freeUntil: onFree() ? run.limitedUntil : null,

@@ -60,6 +60,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { gitTimeoutFor } = require('./gitTimeouts');
 const { parsePlannerOutput } = require('./orchestraPlan');
 const { execClaude } = require('./lunasworkCritic');
 const { resolveOnPath } = require('./lunasworkSecondOpinion');
@@ -272,7 +273,8 @@ function createGraphRefresher(deps = {}) {
     });
   }
 
-  const git = (cwd, args) => run('git', args, cwd);
+  // Fetch, push, checkout and merge get minutes unless a test names the limit (src/gitTimeouts.js).
+  const git = (cwd, args) => run('git', args, cwd, deps.gitTimeoutMs ? gitTimeoutMs : gitTimeoutFor(args, GIT_TIMEOUT_MS));
 
   // ---- 1. index ----
 

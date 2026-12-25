@@ -714,6 +714,9 @@ test('controller: a staging failure is a card, the Playtester gets no stale app'
   assert.match(card.details, /missing env/);
   assert.ok(h.stored.log.some((e) => /app did not start: staging deploy failed/.test(e.text)));
   assert.equal(h.stored.laps[0].playtestOk, false);
+  // No report: the iteration is not scored, so it can never be rolled back for a score drop.
+  assert.equal(h.stored.history[0].score, null);
+  assert.equal(h.stored.history[0].inconclusive.reason, 'no-report');
 });
 
 test('controller: a production-touching iteration is asked in the decision queue, nothing runs', async (t) => {
@@ -727,4 +730,5 @@ test('controller: a production-touching iteration is asked in the decision queue
   assert.equal(asked[0].defaultAnswer, 'reject');
   assert.match(asked[0].detail, new RegExp(PROD_REF));
   assert.ok(h.stored.log.some((e) => /staging: held - touches production/.test(e.text)));
+  assert.equal(h.stored.history[0].score, null, 'a held iteration is not scored');
 });

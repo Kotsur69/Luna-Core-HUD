@@ -82,6 +82,7 @@ const { createCheckpoints } = require('./lunasworkCheckpoint');
 const { commitDesignPack } = require('./lunasworkPackCommit');
 const { createLunasWorkReporter } = require('./lunasworkReport');
 const { createRunCleanup } = require('./lunasworkRunCleanup');
+const { guardedList } = require('./todo');
 const { createDialogSweep, sweepTarget } = require('./lunasworkDialogSweep');
 const { answerEditorDialogs } = require('./lunasworkUnityDialogs');
 const { godmodeEmailOn } = require('./mailprefs');
@@ -110,6 +111,8 @@ const { toolDownNotice } = require('./lunasworkToolGuard');
 
 const GIT_LOG_COMMITS = 40;
 const GIT_TIMEOUT_MS = 15000;
+const { gitTimeoutFor } = require('./gitTimeouts');
+const { dirtyPaths, newDirt, stashPaths } = require('./lunasworkPutAway');
 
 /** The last commits of the repo, one line each ('' on failure). */
 function gitLog(repoPath) {
@@ -128,10 +131,23 @@ const BRANCH_RE = /^[A-Za-z0-9._/-]{1,200}$/;
 
 function git(cwd, args) {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: GIT_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) =>
+    execFile('git', args, { cwd, timeout: gitTimeoutFor(args, GIT_TIMEOUT_MS), windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || '').trim().split('\n')[0] }),
     );
   });
+}
+
+/**
+ * Stashes the files that became dirty during the run, inside `around` (a parked
+ * editor). Never fails the sync: what could not be stashed stays where it is.
+ * @returns {Promise<{putAway?:{paths:string[], message:string}, putAwayError?:string}>}
+ */
+async function putRunDirtAway(repoPath, { baseline, label }, around) {
+  const paths = await newDirt(repoPath, baseline);
+  if (!paths.length) return {};
+  const res = await around(() => stashPaths(repoPath, paths, label, baseline));
+  if (!res.ok) return { putAwayError: res.err };
+  return res.paths.length ? { putAway: { paths: res.paths, message: label } } : {};
 }
 
 /**
@@ -143,7 +159,9 @@ function git(cwd, args) {
  * HEAD (the Unity editor is parked around it, src/lunasworkEditorPark.js):
  * nothing new on origin, or a diverged checkout, never reaches it.
  * @param {string} repoPath
- * @param {{aroundChange?:(step:()=>Promise<object>)=>Promise<object>}} [opts]
+ * @param {{aroundChange?:(step:()=>Promise<object>)=>Promise<object>,
+ *   putAway?:{baseline:string[], label:string}}} [opts] putAway: after a rollback,
+ *   stash what became dirty since `baseline` (src/lunasworkPutAway.js)
  * @returns {Promise<{ok:boolean, detail?:string}>}
  */
 async function syncCheckout(repoPath, opts = {}) {
@@ -157,14 +175,17 @@ async function syncCheckout(repoPath, opts = {}) {
   if (!(await git(repoPath, ['merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD'])).ok) {
     return { ok: false, detail: 'no fast-forward: the checkout has commits origin does not have' };
   }
+  const around = typeof opts.aroundChange === 'function' ? opts.aroundChange : (step) => step();
+  // A rollback: what the run left uncommitted is stashed first, or it stays behind (or blocks the merge).
+  const putAway = opts.putAway ? await putRunDirtAway(repoPath, opts.putAway, around) : {};
   const inTheWay = await untrackedInTheWay(repoPath);
-  if (!inTheWay.ok) return { ok: false, detail: `no fast-forward: ${inTheWay.err}` };
+  if (!inTheWay.ok) return { ...putAway, ok: false, detail: `no fast-forward: ${inTheWay.err}` };
   const notMeta = inTheWay.paths.filter((p) => !isUnityMeta(p));
   if (notMeta.length) {
-    return { ok: false, detail: `no fast-forward: untracked files in the way: ${notMeta.slice(0, MAX_LISTED_PATHS).join(', ')}` };
+    return { ...putAway, ok: false, detail: `no fast-forward: untracked files in the way: ${notMeta.slice(0, MAX_LISTED_PATHS).join(', ')}` };
   }
   const changed = await changedInTheWay(repoPath);
-  if (!changed.ok) return { ok: false, detail: `no fast-forward: ${changed.err}` };
+  if (!changed.ok) return { ...putAway, ok: false, detail: `no fast-forward: ${changed.err}` };
   // Only a modified editor file is set aside, and only a pure append to a design/
   // doc is carried over; anything else (added, deleted, any other edit) is someone's work.
   const editorCopies = changed.modified.filter(isEditorSerialized);
@@ -174,9 +195,8 @@ async function syncCheckout(repoPath, opts = {}) {
   const carriedSet = new Set(outside.map((a) => a.rel));
   const ownWork = [...changed.modified.filter((p) => !isEditorSerialized(p) && !carriedSet.has(p)), ...changed.other];
   if (ownWork.length) {
-    return { ok: false, detail: `no fast-forward: local changes in the way: ${ownWork.slice(0, MAX_LISTED_PATHS).join(', ')}` };
+    return { ...putAway, ok: false, detail: `no fast-forward: local changes in the way: ${ownWork.slice(0, MAX_LISTED_PATHS).join(', ')}` };
   }
-  const around = typeof opts.aroundChange === 'function' ? opts.aroundChange : (step) => step();
   let displaced = [];
   let carried = [];
   let kept = [];
@@ -210,8 +230,9 @@ async function syncCheckout(repoPath, opts = {}) {
     ({ carried, kept } = reapplyAppends(repoPath, appends, backup.files));
     return ff;
   });
-  if (!merged.ok) return { ok: false, detail: `no fast-forward: ${merged.err}` };
+  if (!merged.ok) return { ...putAway, ok: false, detail: `no fast-forward: ${merged.err}` };
   return {
+    ...putAway,
     ok: true,
     ...(displaced.length ? { displaced } : {}),
     ...(carried.length ? { carried } : {}),
@@ -627,8 +648,8 @@ function createLunasWorkRuntime(ctx) {
     return planOpen || waiting;
   };
 
-  const todoStore = (projectId) => ({
-    read: () => ctx.readTodos(projectId),
+  const todoStore = (projectId) => guardedList({
+    read: () => ctx.readTodos(projectId, { strict: true }),
     write: (list) => {
       const ok = ctx.writeTodos(projectId, list);
       if (ok) ctx.onTodosChanged(projectId);
@@ -740,6 +761,8 @@ function createLunasWorkRuntime(ctx) {
     todoStore,
     director: (opts) => runDirector({ ...opts, env: ctx.env(), runClaude: meter.runner('director', runHeadless) }),
     build,
+    // Stop: the running or parked build's God Mode run is killed with the run.
+    cancelBuild: (opts) => ctx.builder.cancel(opts),
     createAdapter: (name, opts) => createAdapter(name, opts),
     // Free providers for the Playtester while Claude is limited (freeFallback).
     // The run's current milestone is played first (src/lunasworkPlaytestPlan.js).
@@ -758,6 +781,7 @@ function createLunasWorkRuntime(ctx) {
     assetUsdPerCredit: () => settingsStore.assetToolsFor(settingsStore.readSettings()).higgsfieldUsdPerCredit,
     gitLog,
     syncCheckout,
+    dirtyPaths,
     checkpoints: createCheckpoints({ log: ctx.log }),
     // Commits + pushes the design pack the Critic / Director wrote (src/lunasworkPackCommit.js).
     packCommit: (opts) => commitDesignPack(opts),
@@ -819,7 +843,10 @@ function createLunasWorkRuntime(ctx) {
     // Tool kit: a tool that is down, or an inconclusive playtest (its environment failed),
     // pauses the run - Mati gets a desktop notification.
     onToolDown: typeof ctx.notify === 'function'
-      ? [(_run, down) => ctx.notify("Luna's Work paused", toolDownNotice(down))]
+      ? [(_run, down) => {
+        const lang = typeof ctx.lang === 'function' ? ctx.lang() : 'en';
+        ctx.notify(lang === 'pl' ? "Luna's Work wstrzymane" : "Luna's Work paused", toolDownNotice(down, lang));
+      }]
       : [],
     queue: ctx.queue || fileQueueStore(),
     log: ctx.log,

@@ -1920,6 +1920,7 @@ const lunaswork = createLunasWorkRuntime({
   onTodosChanged: (projectId) => send('todo:changed', { projectId }),
   orchestra: lunasworkGodMode,
   builder: lunasworkBuilder,
+  lang: () => readUiPrefs().lang,
   secretStore: lunasworkSecrets,
   // Which asset-library keys are stored (booleans only) for the Director's asset casting.
   assetKeyStatus: () => lunasworkAssetKeys.status(),

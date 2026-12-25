@@ -212,6 +212,7 @@ function godModeFacade(registry) {
     launch: (payload) => onPlanRun(payload, (c) => c.launch(payload)),
     finishRun: (payload) => onPlanRun(payload, (c) => c.finishRun(payload)),
     cancelPlanWait: (projectId) => (runOf(projectId) ? runOf(projectId).cancelPlanWait() : null),
+    halt: (projectId, planId) => (runOf(projectId) ? runOf(projectId).halt({ planId }) : false),
     view: (projectId) => (runOf(projectId) ? runOf(projectId).view() : null),
     planWait: (projectId) => (runOf(projectId) ? runOf(projectId).planWait() : null),
   };
@@ -248,7 +249,10 @@ function sessionDeps(ctx) {
     // (shared with orchestraSelfCheck.js); hooks feed the board's "waiting to verify".
     verifySemaphore: sharedVerifySemaphore(),
     finishPackage: (pkg, hooks) =>
-      finishPackage(pkg, { verifyImpl: (command, cwd) => sharedVerifyQueue().run(command, cwd, hooks || {}) }),
+      finishPackage(pkg, {
+        verifyImpl: (command, cwd) => sharedVerifyQueue().run(command, cwd, hooks || {}),
+        ...(hooks && hooks.stopped ? { stopped: hooks.stopped } : {}),
+      }),
     headSha,
     sessionAlive: (id) => {
       const s = ctx.sessions.get(id);
@@ -305,15 +309,26 @@ function sessionDeps(ctx) {
 
 /** The run's project to-do list: ticking and editing cards. */
 function todoDeps(ctx) {
+  // Both write back what they read: an unreadable board is left alone, not saved as empty.
+  const boardOf = (projectId) => {
+    try {
+      return ctx.readTodos(projectId, { strict: true });
+    } catch (err) {
+      ctx.log(`[orchestra] to-dos not updated, board unreadable: ${err && err.message}`);
+      return null;
+    }
+  };
   return {
     tickTodos: (projectId, ats) => {
       const wanted = new Set(ats);
-      const list = ctx.readTodos(projectId);
+      const list = boardOf(projectId);
+      if (!list) return;
       const next = list.map((t) => (wanted.has(t.at) && !t.done ? { ...t, done: true, doneAt: Date.now() } : t));
       if (next.some((t, i) => t !== list[i]) && ctx.writeTodos(projectId, next)) ctx.send('todo:changed', { projectId });
     },
     updateTodos: (projectId, fn) => {
-      const list = ctx.readTodos(projectId);
+      const list = boardOf(projectId);
+      if (!list) return;
       const next = fn(list);
       if (next !== list && ctx.writeTodos(projectId, next)) ctx.send('todo:changed', { projectId });
     },
@@ -952,6 +967,7 @@ function makeOrchestraDeps(projectId, ctx, shared = {}) {
 }
 
 module.exports = {
+  todoDeps,
   makeOrchestraDeps,
   worktreeEditorPolicy,
   writeReviewDoc,

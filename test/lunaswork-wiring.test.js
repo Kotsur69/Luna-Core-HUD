@@ -21,6 +21,7 @@ const { removeDir, patientGitExecFile } = require('../test-support/under-load');
 patientGitExecFile(require('child_process'));
 
 const { syncCheckout, createAwake, meteredPass } = require('../src/lunasworkWiring');
+const { dirtyPaths, newDirt, stashPaths } = require('../src/lunasworkPutAway');
 
 // The machine's own autocrlf must not rewrite the test files' line endings.
 const git = (cwd, ...args) =>
@@ -723,5 +724,60 @@ test('createHookDeps: Lighthouse runs its claude -p through the injected (reserv
     assert.deepEqual(res.results, []);
   } finally {
     await removeDir(repoPath);
+  }
+});
+
+test('syncCheckout putAway: only files dirtied during the run are stashed, then the fast-forward goes through', async () => {
+  const r = setupRepos();
+  try {
+    fs.writeFileSync(path.join(r.checkout, 'mine.txt'), 'there before the run\n');
+    const baseline = await dirtyPaths(r.checkout);
+    assert.deepEqual(baseline, ['mine.txt']);
+    r.pushFromElsewhere('v2\n');
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'left behind\n');
+    fs.writeFileSync(path.join(r.checkout, 'leftover.log'), 'x\n');
+    fs.writeFileSync(path.join(r.checkout, 'design', 'NOTES.md'), 'design\n');
+    const res = await syncCheckout(r.checkout, { putAway: { baseline, label: 'LunaCore rollback test' } });
+    assert.equal(res.ok, true, res.detail);
+    assert.deepEqual([...res.putAway.paths].sort(), ['app.js', 'leftover.log']);
+    assert.equal(read(path.join(r.checkout, 'app.js')), 'v2\n');
+    assert.equal(fs.existsSync(path.join(r.checkout, 'leftover.log')), false);
+    assert.equal(fs.existsSync(path.join(r.checkout, 'mine.txt')), true);
+    assert.equal(fs.existsSync(path.join(r.checkout, 'design', 'NOTES.md')), true);
+    assert.match(git(r.checkout, 'stash', 'list'), /LunaCore rollback test/);
+  } finally {
+    await r.done();
+  }
+});
+
+
+test('stashPaths: staged delete and rename, a case-only rename and a nested repository leave no stray stash', async () => {
+  const r = setupRepos();
+  try {
+    fs.writeFileSync(path.join(r.checkout, 'old.js'), 'rename me\n');
+    fs.writeFileSync(path.join(r.checkout, 'Case.js'), 'case\n');
+    git(r.checkout, 'add', '-A');
+    git(r.checkout, 'commit', '-q', '-m', 'two more');
+    fs.writeFileSync(path.join(r.checkout, 'mine.txt'), 'staged by the user\n');
+    git(r.checkout, 'add', 'mine.txt');
+    const baseline = await dirtyPaths(r.checkout);
+    git(r.checkout, 'rm', '-q', 'app.js');
+    git(r.checkout, 'mv', 'old.js', 'new.js');
+    git(r.checkout, 'mv', 'Case.js', 'case.js');
+    fs.mkdirSync(path.join(r.checkout, 'sub'));
+    git(path.join(r.checkout, 'sub'), 'init', '-q');
+    fs.writeFileSync(path.join(r.checkout, 'sub', 'x.txt'), 'nested\n');
+
+    const paths = await newDirt(r.checkout, baseline);
+    const res = await stashPaths(r.checkout, paths, 'put away test', baseline);
+    assert.equal(res.ok, true, res.err);
+    assert.equal(git(r.checkout, 'stash', 'list').split('\n').length, 1);
+    assert.equal(read(path.join(r.checkout, 'app.js')), 'v1\n');
+    assert.equal(fs.existsSync(path.join(r.checkout, 'old.js')), true);
+    assert.equal(fs.existsSync(path.join(r.checkout, 'new.js')), false);
+    assert.equal(fs.existsSync(path.join(r.checkout, 'sub', 'x.txt')), true, 'a nested repository stays');
+    assert.equal(git(r.checkout, 'status', '--porcelain', '--', 'mine.txt'), 'A  mine.txt', "the user's index is untouched");
+  } finally {
+    await r.done();
   }
 });

@@ -206,6 +206,8 @@ const ENVIRONMENT_REASONS = Object.freeze({
   missingScripts: 'missing-scripts',
   // The Playtester answered without playing at all: no journey, no screenshot (its tools were not attached).
   noPlay: 'no-play',
+  // No valid report at all: the Playtester failed, or never got an app (src/lunasworkNoReport.js).
+  noReport: 'no-report',
 });
 const ENVIRONMENT_REASON_LIST = Object.freeze(Object.values(ENVIRONMENT_REASONS));
 // Unity's words for a component whose script class is gone (not compiled, or a stale assembly).
