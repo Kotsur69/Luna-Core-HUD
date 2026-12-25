@@ -14,9 +14,11 @@
 //
 // By QR code (pairByCode, the normal way): the code on the host's screen holds
 // a one-time secret that never crosses the cloud. The offer's `commitment` is
-// an HMAC of it over the new key, so the host needs no digits compared; the
-// host's own HMAC in `host_nonce` proves that host took the key, whoever
-// wrote `confirmed` into the row.
+// an HMAC of it over the new key, so nobody without that code is even asked
+// about. Steps 2 to 4 run inside it (`label` carries the commitment), for the
+// case that someone photographed the screen. The host's own HMAC in
+// `host_nonce` at the end proves that host took the key, whoever wrote
+// `confirmed` into the row.
 //
 // Only the credential id is kept on the phone (to ask for that passkey when
 // signing grants, hostkey.js); the private key never leaves the authenticator.
@@ -60,13 +62,6 @@ function fromB64u(text) {
 export async function proofOf(secret, purpose, req) {
   const key = await crypto.subtle.importKey('raw', fromB64u(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64u(await crypto.subtle.sign('HMAC', key, utf8(canon.canonicalProof(purpose, req))));
-}
-
-/** The digits the host shows for a QR pairing; slow on purpose (hostcanon.js PROOF_CODE_ROUNDS). */
-export async function proofCode(req) {
-  const key = await crypto.subtle.importKey('raw', utf8(canon.canonicalProof(canon.PROOF_PURPOSE.offer, req)), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: utf8(canon.PROOF_CODE_SALT), iterations: canon.PROOF_CODE_ROUNDS }, key, 256);
-  return canon.pairingCode(new Uint8Array(bits));
 }
 
 /** A scanned text -> {origin, host, secret} or null. */
@@ -143,23 +138,41 @@ export async function pairWithHost({ cloud, host, label, onCode, isCancelled = (
 /**
  * The whole pairing by QR code. Call from a tap: iOS makes a passkey only then.
  * Resolves 'confirmed' | 'rejected' | 'timeout'.
- * @param {{cloud: object, host: string, secret: string, label: string,
- *   onCode: (code: string) => void, isCancelled?: () => boolean}} opts
+ * @param {{cloud: object, host: string, secret: string, label: 'iPhone'|'iPad'|'Android',
+ *   onCode: (code: string) => void, isCancelled?: () => boolean,
+ *   makeKey?: (host: string) => Promise<{credentialId: string, publicKey: string}>, rpId?: string}} opts
  */
-export async function pairByCode({ cloud, host, secret, label, onCode, isCancelled = () => false }) {
+export async function pairByCode({ cloud, host, secret, label: device, onCode, isCancelled = () => false, makeKey = createPasskey, rpId = globalThis.location?.hostname }) {
   if (!HOST_RE.test(host)) throw new Error('pair-bad-host');
-  const { credentialId, publicKey } = await createPasskey(host);
-  const offer = { host, rpId: location.hostname, credentialId, publicKey, label };
+  const { credentialId, publicKey } = await makeKey(host);
+  const phoneNonce = randomB64u(NONCE_BYTES);
+  const label = canon.offerLabel(device, b64u(await sha256(canon.canonicalCommit({ host, credentialId, publicKey, phoneNonce }))));
+  const offer = { host, rpId, credentialId, publicKey, label };
   const commitment = await proofOf(secret, canon.PROOF_PURPOSE.offer, offer);
   const answer = await proofOf(secret, canon.PROOF_PURPOSE.paired, offer);
   const id = await cloud.pairOffer({ host, label, credential_id: credentialId, public_key: publicKey, commitment });
-  onCode(await proofCode(offer));
+
+  // The first nonce that comes back is the one: taking a second would let
+  // whoever writes the row try until the digits suit them.
+  let hostNonce = null;
+  let revealed = false;
+  async function reveal(row) {
+    if (!hostNonce && typeof row.host_nonce === 'string' && NONCE_RE.test(row.host_nonce)) hostNonce = row.host_nonce;
+    if (!hostNonce) return;
+    // An answer lost on the way back still counts: the row then holds the nonce.
+    revealed = row.phone_nonce === phoneNonce || (await cloud.pairReveal(id, phoneNonce).then(() => true, () => false));
+    if (revealed) onCode(await codeFor({ host, credentialId, publicKey, hostNonce, phoneNonce }));
+  }
 
   const until = Date.now() + QR_GIVE_UP_MS;
   while (Date.now() < until && !isCancelled()) {
     await wait(QR_POLL_MS);
     const row = await cloud.pairRead(id).catch(() => null);
-    if (!row || row.status === 'pending') continue;
+    if (!row) continue;
+    if (row.status === 'pending') {
+      if (!revealed) await reveal(row);
+      continue;
+    }
     if (row.status === 'confirmed' && row.host_nonce === answer) {
       await idb.put(pairedKey(host), credentialId);
       return 'confirmed';

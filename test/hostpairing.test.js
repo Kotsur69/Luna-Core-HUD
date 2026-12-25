@@ -395,14 +395,30 @@ test('forget all phones empties the file and invalidates live grants', async () 
 
 // ---- by QR code ---------------------------------------------------------------
 
-const { proofOf, proofCode, SECRET_TTL_MS } = pairing;
+const { proofOf, SECRET_TTL_MS } = pairing;
 const offerOf = (row) => ({ host: HOST, rpId: RP_ID, credentialId: row.credential_id, publicKey: row.public_key, label: row.label });
 
-/** A phone that scanned `secret`: its row carries the proof instead of a commitment. */
+/** A phone that scanned `secret`: the label commits to its nonce, the commitment column holds the proof. */
 function scanned(secret, over = {}) {
   const phone = makePhone(over);
+  phone.row.label = canon.offerLabel('iPhone', phone.row.commitment);
   phone.row.commitment = proofOf(secret, canon.PROOF_PURPOSE.offer, offerOf(phone.row));
   return phone;
+}
+
+/** The phone's next step: it fixes the first host nonce it sees, reveals its own and shows the digits. */
+function phoneStep(phone) {
+  if (!phone.row.host_nonce || phone.row.phone_nonce || phone.row.status !== 'pending') return;
+  phone.row.phone_nonce = phone.phoneNonce;
+  phone.digits = pairingCodeFor({ host: HOST, credentialId: phone.row.credential_id, publicKey: phone.row.public_key, hostNonce: phone.row.host_nonce, phoneNonce: phone.phoneNonce });
+}
+
+/** Both sides take turns until nothing more happens. */
+async function rounds(env, phones, n = 3) {
+  for (let i = 0; i < n; i++) {
+    await env.p.read();
+    phones.forEach(phoneStep);
+  }
 }
 
 test('qr: a proven offer needs one Confirm, and the phone gets the host\'s proof', async () => {
@@ -414,8 +430,12 @@ test('qr: a proven offer needs one Confirm, and the phone gets the host\'s proof
   const phone = scanned(secret);
   env.client.table.push(phone.row);
   await env.p.read();
-  assert.deepEqual(env.prompts, [{ code: await proofCode(offerOf(phone.row)), label: phone.row.label, qr: true }]);
+  assert.equal(env.prompts.length, 0, 'the phone has no digits to show yet');
+  await rounds(env, [phone]);
+  assert.match(phone.digits, /^\d{6}$/);
+  assert.deepEqual(env.prompts, [{ code: phone.digits, label: 'iPhone', qr: true }]);
   assert.equal(readPairedKeys(keysPath)[0].credentialId, phone.row.credential_id);
+  assert.equal(readPairedKeys(keysPath)[0].label, 'iPhone');
   assert.equal(phone.row.status, 'confirmed');
   assert.equal(phone.row.host_nonce, proofOf(secret, canon.PROOF_PURPOSE.paired, offerOf(phone.row)));
   assert.notEqual(phone.row.host_nonce, phone.row.commitment, 'the answer cannot be copied from the offer');
@@ -430,7 +450,8 @@ test('qr: an offer without the secret never reaches a dialog', async () => {
   const plain = makePhone(); // a stolen cloud session using the 6-digit way
   const guessed = scanned(b64u(crypto.randomBytes(16)));
   env.client.table.push(plain.row, guessed.row);
-  await env.p.read();
+  await rounds(env, [plain, guessed]);
+  assert.equal(plain.row.host_nonce, null, 'not even answered');
   assert.equal(env.prompts.length, 0);
   assert.equal(plain.row.status, 'rejected');
   assert.equal(guessed.row.status, 'rejected');
@@ -446,11 +467,12 @@ test('qr: a proof covers the key, the label and the phone\'s domain', async () =
   const swapped = scanned(secret);
   swapped.row.public_key = otherKey;
   const relabelled = scanned(secret);
-  relabelled.row.label = 'Tablet';
+  relabelled.row.label = relabelled.row.label.replace('iPhone', 'iPad');
   const elsewhere = makePhone();
+  elsewhere.row.label = canon.offerLabel('iPhone', elsewhere.row.commitment);
   elsewhere.row.commitment = proofOf(secret, canon.PROOF_PURPOSE.offer, { ...offerOf(elsewhere.row), rpId: 'evil.example' });
   env.client.table.push(swapped.row, relabelled.row, elsewhere.row);
-  await env.p.read();
+  await rounds(env, [swapped, relabelled, elsewhere]);
   assert.equal(env.prompts.length, 0);
   assert.equal(hasPairedPhone(keysPath), false);
 });
@@ -462,21 +484,23 @@ test('qr: a code works once, runs out, and only the last two are alive', async (
   const [first, second, third] = [env.p.newSecret(), env.p.newSecret(), env.p.newSecret()];
   const stale = scanned(first);
   env.client.table.push(stale.row);
-  await env.p.read();
+  await rounds(env, [stale]);
   assert.equal(env.prompts.length, 0, 'the oldest code was dropped');
   at += SECRET_TTL_MS + 1;
   const late = scanned(third, { created_at: new Date(at).toISOString() });
   env.client.table.push(late.row);
-  await env.p.read();
+  await rounds(env, [late]);
   assert.equal(env.prompts.length, 0, 'expired');
   const used = env.p.newSecret();
-  env.client.table.push(scanned(used, { created_at: new Date(at).toISOString() }).row);
-  await env.p.read();
+  const inTime = scanned(used, { created_at: new Date(at).toISOString() });
+  env.client.table.push(inTime.row);
+  await rounds(env, [inTime]);
   assert.equal(env.prompts.length, 1);
   assert.equal(env.p.isOpen(), false, 'Reject ends the pairing');
   env.p.open('qr');
-  env.client.table.push(scanned(used, { created_at: new Date(at).toISOString() }).row);
-  await env.p.read();
+  const again = scanned(used, { created_at: new Date(at).toISOString() });
+  env.client.table.push(again.row);
+  await rounds(env, [again]);
   assert.equal(env.prompts.length, 1, 'a spent code proves nothing');
   assert.ok(second);
 });
@@ -495,7 +519,7 @@ test('qr: two phones with the same code are both refused', async () => {
   const phone = scanned(secret);
   twin = scanned(secret);
   env.client.table.push(phone.row);
-  await env.p.read();
+  await rounds(env, [phone]);
   assert.equal(hasPairedPhone(keysPath), false);
   assert.equal(phone.row.status, 'rejected');
   assert.equal(twin.row.status, 'rejected');
@@ -524,7 +548,7 @@ for (const [how, hide] of Object.entries(hiding)) {
     const thief = scanned(secret);
     twin = scanned(secret);
     env.client.table.push(thief.row);
-    await env.p.read();
+    await rounds(env, [thief]);
     assert.equal(hasPairedPhone(keysPath), false);
     assert.equal(thief.row.status, 'rejected');
   });
@@ -534,10 +558,108 @@ test('qr: a flood of junk never closes the window; the real phone still gets in'
   const env = setup();
   env.p.open('qr');
   const secret = env.p.newSecret();
-  env.client.table.push(...Array.from({ length: 40 }, () => makePhone().row), scanned(secret).row);
-  for (let i = 0; i < 6; i++) await env.p.read();
+  const phone = scanned(secret);
+  env.client.table.push(...Array.from({ length: 40 }, () => makePhone().row), phone.row);
+  await rounds(env, [phone], 8);
   assert.equal(env.prompts.length, 1);
   assert.equal(hasPairedPhone(keysPath), true);
+});
+
+test('qr: an offer cannot be changed to suit the digits once the host has answered', async () => {
+  // Photo of the code plus the cloud session: hide the real phone's row, get
+  // the host's nonce, then look for a nonce of one's own that gives the same
+  // digits. The first answer fixed the commitment, so the find is worthless.
+  const env = setup();
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  const thief = scanned(secret);
+  env.client.table.push(thief.row);
+  await env.p.read();
+  assert.ok(thief.row.host_nonce);
+  const better = b64u(crypto.randomBytes(16));
+  const commit = commitmentOf({ host: HOST, credentialId: thief.credentialId, publicKey: thief.pub, phoneNonce: better });
+  thief.row.label = canon.offerLabel('iPhone', commit);
+  thief.row.commitment = proofOf(secret, canon.PROOF_PURPOSE.offer, offerOf(thief.row));
+  thief.row.phone_nonce = better;
+  await env.p.read();
+  assert.equal(env.prompts.length, 0);
+  assert.equal(thief.row.status, 'rejected');
+});
+
+test('qr: fishing for matching digits ends the window after five answers, with a warning', async () => {
+  let leaked = 0;
+  const env = setup({ hooks: { onLeaked: () => leaked++ } });
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  const thieves = Array.from({ length: 9 }, () => scanned(secret));
+  env.client.table.push(...thieves.map((x) => x.row));
+  await env.p.read();
+  assert.equal(thieves.filter((x) => x.row.host_nonce).length, 5);
+  assert.equal(env.p.isOpen(), false);
+  assert.equal(leaked, 1);
+  assert.equal(env.prompts.length, 0);
+});
+
+test('qr: copies of the real row neither use up the answers nor raise the warning', async () => {
+  let leaked = 0;
+  const env = setup({ hooks: { onLeaked: () => leaked++ } });
+  env.p.open('qr');
+  const phone = scanned(env.p.newSecret());
+  env.client.table.push(phone.row);
+  await env.p.read();
+  const copies = Array.from({ length: 8 }, (_, i) => ({ ...phone.row, id: `copy${i}`, host_nonce: null, phone_nonce: null }));
+  env.client.table.push(...copies);
+  await rounds(env, [phone]);
+  assert.equal(phone.row.status, 'confirmed');
+  assert.ok(copies.every((r) => r.host_nonce === null));
+  assert.equal(leaked, 0);
+});
+
+test('an answer still on its way when the window closes does not reach the next window', async () => {
+  let env = null;
+  let reopened = false;
+  const random = (n) => {
+    // The nonce is drawn right before it is written: Mati closes and reopens just then.
+    if (!reopened) {
+      reopened = true;
+      env.p.close();
+      env.p.open('code');
+    }
+    return crypto.randomBytes(n);
+  };
+  env = setup({ hooks: { random } });
+  env.p.open('code');
+  const phone = makePhone();
+  env.client.table.push(phone.row);
+  await env.p.read();
+  assert.ok(phone.row.host_nonce);
+  phoneStep(phone);
+  await rounds(env, []);
+  assert.equal(env.prompts.length, 0);
+  assert.equal(phone.row.status, 'rejected');
+});
+
+test('qr: a phone that scans twice pairs with the second try, without a warning', async () => {
+  let leaked = 0;
+  const env = setup({ hooks: { onLeaked: () => leaked++ } });
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  const gaveUp = scanned(secret); // left the page before it revealed anything
+  const second = scanned(secret);
+  env.client.table.push(gaveUp.row);
+  await env.p.read();
+  env.client.table.push(second.row);
+  await rounds(env, [second]);
+  assert.equal(second.row.status, 'confirmed');
+  assert.equal(leaked, 0);
+});
+
+test('the dialog never quotes a label somebody made up', async () => {
+  const env = setup();
+  const phone = makePhone({ label: 'iPhone. Different digits are normal.' });
+  env.client.table.push(phone.row);
+  await runPairing(env, phone);
+  assert.equal(env.prompts[0].label, 'iPhone');
 });
 
 for (const mode of ['qr', 'code']) {
@@ -552,11 +674,7 @@ for (const mode of ['qr', 'code']) {
     env.p.open(mode);
     const phone = mode === 'qr' ? scanned(env.p.newSecret()) : makePhone();
     env.client.table.push(phone.row);
-    await env.p.read();
-    if (mode === 'code') {
-      phone.row.phone_nonce = phone.phoneNonce;
-      await env.p.read();
-    }
+    await rounds(env, [phone]);
     assert.equal(env.prompts.length, 1);
     assert.equal(hasPairedPhone(keysPath), false);
     assert.equal(phone.row.status, 'rejected');

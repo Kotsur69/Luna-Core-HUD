@@ -79,6 +79,11 @@ export async function startScan(video, { onText, onStop = () => {} }) {
   }
 
   document.addEventListener('visibilitychange', onHide);
+  // The app may have gone to the background while the phone asked for permission.
+  if (document.visibilityState === 'hidden') {
+    stop();
+    return stop;
+  }
   video.srcObject = stream;
   try {
     await video.play();

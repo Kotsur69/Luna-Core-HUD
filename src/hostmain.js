@@ -45,7 +45,9 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const STOP_QUIT_TIMEOUT_MS = 2000;
 /** A HUD the headless host opened itself: it runs without the lock the host holds. */
 const BESIDE_FLAG = '--beside-host';
-const LOCK_RETRY_MS = 15 * 1000;
+const LOCK_RETRY_MS = 3 * 1000;
+/** Each failed retry reaches the lock holder: silence this long means that HUD is gone. */
+const BESIDE_SEEN_MS = 4 * LOCK_RETRY_MS;
 /** main.js: a widget check God Mode runs next to the live HUD. It drives nothing. */
 const PROBE_FLAG = '--luna-probe';
 
@@ -772,10 +774,13 @@ function boot({ argv, hud, electron: injectedElectron, hostname, platform: injec
     // Closing takes a moment. A launch in that moment gets a fresh start after it.
     let leaving = false;
     let again = false;
+    let besideSeenAt = -Infinity;
     app.on('before-quit', () => (leaving = true));
     app.on('second-instance', (_event, commandLine) => {
       const what = decideSecondInstance({ mode: mode(), headless: decision === 'host', argv: commandLine });
-      if (what === 'open-hud') openHud();
+      if (Array.isArray(commandLine) && commandLine.includes(BESIDE_FLAG)) besideSeenAt = Date.now();
+      // One HUD beside the host, also when an earlier host opened it.
+      if (what === 'open-hud' && Date.now() - besideSeenAt > BESIDE_SEEN_MS) openHud();
       if (what === 'show' && !leaving) showWindows(electron.BrowserWindow.getAllWindows());
       if (what === 'show' && leaving && !again) {
         again = true;

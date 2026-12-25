@@ -20,8 +20,10 @@
 //
 // Pairing by QR code: the host shows pairLink({site, host, secret}) on its own
 // screen. The secret never crosses the cloud, so an HMAC over canonicalProof
-// proves the offer comes from the phone that saw that screen, and the host's
-// answer (purpose `paired`) proves to the phone that this host took it.
+// proves the offer comes from a phone that saw that screen, and the host's
+// answer (purpose `paired`) proves to the phone that this host took it. The
+// commit-reveal above runs inside it, for the case that someone else saw the
+// screen too: offerLabel() carries the phone's commitment.
 // ============================================================================
 
 'use strict';
@@ -102,14 +104,27 @@ function canonicalProof(purpose, req) {
   return canonicalJson({ purpose, host, rpId, credentialId, publicKey, label });
 }
 
+/** The only names a phone goes by: this text is shown in the confirm dialog. */
+const DEVICES = Object.freeze(['iPhone', 'iPad', 'Android']);
+const OFFER_LABEL_RE = /^(iPhone|iPad|Android)\.([A-Za-z0-9_-]{43})$/;
+
 /**
- * PBKDF2 rounds behind the digits of a QR pairing. The digits only matter when
- * someone photographed the code: that person knows the secret and could search
- * for a key with the same digits. A slow hash makes the search take longer
- * than the code lives; one round per pairing costs the phone a blink.
+ * The `label` of a QR offer: the device and the phone's commitment to its nonce
+ * (sha256 of canonicalCommit). Both nonces make the 6 digits, and each side
+ * fixes its own before it sees the other's, so whoever photographed the code
+ * can't work towards the digits of the real phone.
  */
-const PROOF_CODE_ROUNDS = 600000;
-const PROOF_CODE_SALT = 'lunacore-pair-digits-v1';
+function offerLabel(device, commit) {
+  const label = `${device}.${commit}`;
+  if (!OFFER_LABEL_RE.test(label)) throw new TypeError('offerLabel: bad device or commitment');
+  return label;
+}
+
+/** A row's label -> {device, commit}, or null when it is no QR offer. */
+function parseOfferLabel(label) {
+  const m = typeof label === 'string' ? label.match(OFFER_LABEL_RE) : null;
+  return m ? { device: m[1], commit: m[2] } : null;
+}
 
 /** #pair/<host>/<secret>: hostauth.js MACHINE_RE and 16 random bytes in base64url. */
 const PAIR_HASH_RE = /^#pair\/([A-Za-z0-9-]{1,63})\/([A-Za-z0-9_-]{22})$/;
@@ -149,8 +164,9 @@ module.exports = {
   canonicalPairing,
   canonicalProof,
   PROOF_PURPOSE,
-  PROOF_CODE_ROUNDS,
-  PROOF_CODE_SALT,
+  DEVICES,
+  offerLabel,
+  parseOfferLabel,
   pairLink,
   parsePairLink,
   pairingCode,

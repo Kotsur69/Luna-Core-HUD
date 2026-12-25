@@ -2110,20 +2110,21 @@ projects it lacks. The log is `host.log` in the app's logs folder.
    **Host mode** → **Pair a phone**, or the tray (open for 10 minutes).
 2. On the phone: menu → **Pair a host** → **Scan the code**, then approve the
    new passkey with Face ID.
-3. Click **Confirm** on the host. The key is stored in
-   `config/host-keys.local.json` on that host only and never read from the
-   cloud again.
+3. Both screens show the same 6 digits. Click **Confirm** on the host. The key
+   is stored in `config/host-keys.local.json` on that host only and never read
+   from the cloud again. Other digits, or none, on your phone: **Reject**.
 
 The code holds a one-time secret that never crosses the cloud: it is renewed
 while it is shown, works once and runs out after 3 minutes. The phone's request
 carries an HMAC of it, so a stolen cloud session can't put a request of its own
-in front of you, and the host's answer carries one too. Two phones using one
-code are both refused.
+in front of you, and the host's answer carries one too. The digits are for the
+case that someone photographed the code: both sides commit to a random number
+before they see the other's, so nobody can work towards your digits. Two phones
+using one code are both refused.
 
 **No camera?** Click the link under the QR code, type the host's machine name on
 the phone (**Pair a host** → **No camera**) and compare the 6 digits both
-screens show. That exchange is commit-reveal, so nobody can grind a key whose
-digits match yours. Confirm **only if they match**.
+screens show. Confirm **only if they match**.
 
 Pair once per host. After that, Face ID once per 12 h signs a session key that
 lives non-extractable on the phone; every command is signed with it and expires

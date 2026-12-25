@@ -12,7 +12,9 @@
 // the code, asks for one Confirm here, and is answered with an HMAC of its own
 // in `host_nonce`, so the phone knows this host really took the key. Offers
 // without a proof are refused: they never reach a dialog, or a stolen cloud
-// session could slip its own request in front of the expected one.
+// session could slip its own request in front of the expected one. A proven
+// offer still goes through the commit-reveal below and both screens show its
+// digits: whoever photographed this screen could prove an offer as well.
 //
 // 'code' (no camera): commit-reveal (src/hostcanon.js) and 6 digits to compare:
 //
@@ -36,7 +38,6 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const { promisify } = require('util');
 const canon = require('./hostcanon');
 
 const WINDOW_MS = 10 * 60 * 1000;
@@ -48,7 +49,10 @@ const BATCH = 10;
 const TWIN_ROWS = 1000;
 /** A challenged request that doesn't reveal within this is dropped. */
 const REVEAL_MS = 60 * 1000;
-/** Per pairing window: past these the window closes (a flood, or Mati saying no). */
+/**
+ * Per pairing window: past these the window closes (a flood, or Mati saying no).
+ * Each answered request is one try at hitting the phone's digits, 1 in 10^6.
+ */
 const MAX_CHALLENGES = 5;
 const MAX_REJECTIONS = 3;
 const SECRET_BYTES = 16;
@@ -64,7 +68,6 @@ const HOST_NONCE_BYTES = 16;
 const B64U_RE = /^[A-Za-z0-9_-]+$/;
 const NONCE_RE = /^[A-Za-z0-9_-]{22,64}$/;
 const COMMIT_RE = /^[A-Za-z0-9_-]{43}$/;
-const LABEL_RE = /^[\p{L}\p{N} ._'-]{1,64}$/u;
 const COLUMNS = 'id,host,label,credential_id,public_key,commitment,host_nonce,phone_nonce,status,created_at';
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -98,18 +101,14 @@ function sameText(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-const pbkdf2 = promisify(crypto.pbkdf2);
-
-/** The digits both screens show for a QR pairing (hostcanon.js PROOF_CODE_ROUNDS). */
-const proofCode = async (req) => canon.pairingCode(await pbkdf2(canon.canonicalProof(canon.PROOF_PURPOSE.offer, req), canon.PROOF_CODE_SALT, canon.PROOF_CODE_ROUNDS, 32, 'sha256'));
-
 /** A raw row -> the request the host may snapshot, or null. */
 function parseRequest(row, host) {
   if (!isObject(row) || typeof row.id !== 'string' || !row.id || row.id.length > 64 || row.host !== host) return null;
   const credentialId = row.credential_id;
   if (typeof credentialId !== 'string' || credentialId.length < 16 || credentialId.length > 1400 || !B64U_RE.test(credentialId)) return null;
   if (!isP256Spki(row.public_key) || typeof row.commitment !== 'string' || !COMMIT_RE.test(row.commitment)) return null;
-  const label = typeof row.label === 'string' && LABEL_RE.test(row.label) ? row.label : 'iPhone';
+  // A known name or nothing: the dialog must not quote text a stranger wrote.
+  const label = canon.DEVICES.includes(row.label) ? row.label : 'iPhone';
   return { id: row.id, credentialId, publicKey: row.public_key, commitment: row.commitment, label };
 }
 
@@ -221,6 +220,8 @@ function createHostPairing({
   let challenges = 0;
   let rejections = 0;
   let noise = 0;
+  /** Proofs already answered: a copy of the phone's row is neither answered nor counted. */
+  let answered = new Set();
   /** 'code' | 'qr', set by open(). */
   let mode = 'code';
   /** The live QR secrets: [{secret, until}], newest last. Memory only. */
@@ -271,15 +272,41 @@ function createHostPairing({
     onPaired();
   }
 
+  /**
+   * Answers a request nobody has answered yet with this host's nonce and keeps
+   * what it said. Only that snapshot is used from here on.
+   * @returns {Promise<boolean>}
+   */
+  async function answer(req) {
+    const started = generation;
+    const hostNonce = random(HOST_NONCE_BYTES).toString('base64url');
+    const { data, error } = await client
+      .from('host_pairings')
+      .update({ host_nonce: hostNonce })
+      .eq('id', req.id)
+      .eq('status', 'pending')
+      .is('host_nonce', null)
+      .select('id');
+    if (error || !Array.isArray(data) || data.length !== 1) return false;
+    // Closed or opened anew meanwhile: this request belongs to the old window.
+    if (started !== generation) return false;
+    challenged.set(req.id, { ...req, hostNonce, at: now() });
+    return true;
+  }
+
   // ---- QR mode ----
 
-  /** The offer in `row` when one of `list` proves it, with that secret; or null. Expiry is the caller's. */
+  /**
+   * The offer in `row` when one of `list` proves it: a request like code mode's
+   * (`commitment` = the phone's nonce) plus the offer as signed and its secret.
+   */
   function provenBy(row, list) {
     const req = parseRequest(row, host);
-    if (!req || row.label !== req.label) return null; // the proof covers the label as sent
-    const offer = { host, rpId, credentialId: req.credentialId, publicKey: req.publicKey, label: req.label };
+    const named = req && canon.parseOfferLabel(row.label);
+    if (!named) return null;
+    const offer = { host, rpId, credentialId: req.credentialId, publicKey: req.publicKey, label: row.label };
     const hit = list.find((s) => sameText(proofOf(s.secret, canon.PROOF_PURPOSE.offer, offer), req.commitment));
-    return hit ? { req, offer, secret: hit } : null;
+    return hit ? { ...req, label: named.device, commitment: named.commit, offer, secret: hit } : null;
   }
 
   async function pendingRows() {
@@ -299,49 +326,59 @@ function createHostPairing({
   }
 
   /**
-   * Another key proven with the same secret, whatever its row says by now and
-   * however old the code is: true, false, or null when it could not be read.
+   * Whether a second phone used the same code: another proven key that answered
+   * this host's nonce, or came too late to get one. A phone that gave up before
+   * that (scanned twice) doesn't count. Null when the rows could not be read.
+   * Whoever can write the rows can also hide one; against that the digits help,
+   * this only catches the plain case and warns.
    */
-  async function hasTwin(req, secret) {
+  async function hasTwin(snap) {
     const { data, error } = await client.from('host_pairings').select(COLUMNS).eq('host', host).order('created_at', { ascending: false }).limit(TWIN_ROWS);
     if (error || !Array.isArray(data)) return null;
-    const twins = data.filter((r) => isObject(r) && r.id !== req.id && r.public_key !== req.publicKey && provenBy(r, [secret]));
+    const twins = data.filter((r) => isObject(r) && r.id !== snap.id && r.public_key !== snap.publicKey && (r.phone_nonce || !r.host_nonce) && provenBy(r, [snap.secret]));
     for (const r of twins) await setStatus(r.id, 'rejected');
     return twins.length > 0;
   }
 
-  /** @returns {Promise<boolean>} whether the row was a proven offer (the window is then done) */
-  async function takeProof(row) {
+  /** A new row while a QR code is on screen: only a proven offer gets this host's nonce. */
+  async function takeOffer(row) {
     const proven = provenBy(row, secrets.filter((s) => s.until > now()));
     if (!proven) {
       // Never a reason to close: a proof can't be guessed, and closing would
       // let whoever writes junk rows keep Mati from pairing.
       if (noise++ === 0) log('[hostpairing] an offer without a proof was refused (said once)');
-      await setStatus(row.id, 'rejected');
-      return false;
+      return setStatus(row.id, 'rejected');
     }
-    const { req, offer, secret } = proven;
+    if (answered.has(row.commitment)) return setStatus(row.id, 'rejected');
+    if (challenges >= MAX_CHALLENGES) {
+      // Mati's phone needs one. This many come from someone who saw the code
+      // and is fishing for matching digits.
+      closeFor('too many phones used the QR code');
+      return onLeaked();
+    }
+    if (await answer(proven)) {
+      challenges += 1;
+      answered.add(row.commitment);
+    }
+  }
+
+  /** The phone revealed its nonce and both screens can show the digits. Ends the window either way. */
+  async function confirmScanned(snap, code) {
     secrets = []; // one use, whatever the answer
     onScanned();
-    if (!(await askHere({ code: await proofCode(offer), label: req.label, qr: true }))) {
-      await setStatus(req.id, 'rejected');
-      close();
-      return true;
+    if (!(await askHere({ code, label: snap.label, qr: true }))) {
+      await setStatus(snap.id, 'rejected');
+      return close();
     }
-    // Someone who saw the screen could prove an offer as well. Two keys for one
-    // code: nobody can tell here which phone is Mati's, so neither gets in. A
-    // deleted row can't be seen here; against that the dialog has the digits.
-    const twin = await hasTwin(req, secret);
+    const twin = await hasTwin(snap);
     if (twin !== false) {
-      await setStatus(req.id, 'rejected');
+      await setStatus(snap.id, 'rejected');
       log(`[hostpairing] ${twin ? 'two phones used one QR code' : 'could not re-check the offers'}, refused`);
       close();
-      if (twin) onLeaked();
-      return true;
+      return twin ? onLeaked() : undefined;
     }
-    await finish(req, { host_nonce: proofOf(secret.secret, canon.PROOF_PURPOSE.paired, offer) });
+    await finish(snap, { host_nonce: proofOf(snap.secret.secret, canon.PROOF_PURPOSE.paired, snap.offer) });
     close(); // also when the key could not be stored: the code is spent
-    return true;
   }
 
   // ---- code mode ----
@@ -354,16 +391,7 @@ function createHostPairing({
       return;
     }
     if (++challenges > MAX_CHALLENGES) return closeFor('too many requests');
-    const hostNonce = random(HOST_NONCE_BYTES).toString('base64url');
-    const { data, error } = await client
-      .from('host_pairings')
-      .update({ host_nonce: hostNonce })
-      .eq('id', req.id)
-      .eq('status', 'pending')
-      .is('host_nonce', null)
-      .select('id');
-    if (error || !Array.isArray(data) || data.length !== 1) return;
-    challenged.set(req.id, { ...req, hostNonce, at: now() });
+    await answer(req);
   }
 
   async function reveal(row, snap) {
@@ -379,6 +407,7 @@ function createHostPairing({
       return setStatus(snap.id, 'rejected');
     }
     const code = pairingCodeFor({ host, credentialId: snap.credentialId, publicKey: snap.publicKey, hostNonce: snap.hostNonce, phoneNonce });
+    if (snap.offer) return confirmScanned(snap, code);
     if (!(await askHere({ code, label: snap.label, qr: false }))) {
       await setStatus(snap.id, 'rejected');
       if (++rejections >= MAX_REJECTIONS) closeFor('rejected too often');
@@ -395,10 +424,6 @@ function createHostPairing({
     for (const row of data) {
       if (!isOpen() || started !== generation) return;
       if (!isObject(row) || typeof row.id !== 'string') continue;
-      if (mode === 'qr') {
-        if (await takeProof(row)) return;
-        continue;
-      }
       const snap = challenged.get(row.id);
       if (snap) {
         if (row.phone_nonce) await reveal(row, snap);
@@ -407,7 +432,7 @@ function createHostPairing({
           await setStatus(row.id, 'rejected');
         }
       } else if ((row.host_nonce ?? null) === null && (row.phone_nonce ?? null) === null) {
-        await challenge(row);
+        await (mode === 'qr' ? takeOffer(row) : challenge(row));
       } else {
         // Challenged by an earlier run or by someone else: clear it, so junk rows
         // can't fill the batch and hide a real request.
@@ -455,16 +480,15 @@ function createHostPairing({
      * @param {'code'|'qr'} [next]
      */
     open(next = 'code') {
-      if (next !== mode) {
-        challenged.clear();
-        secrets = [];
-      }
+      if (next !== mode) secrets = [];
       mode = next;
       generation++;
       openUntil = now() + WINDOW_MS;
       challenges = 0;
       rejections = 0;
       noise = 0;
+      answered = new Set();
+      challenged.clear();
       log(`[hostpairing] pairing window open (10 min, ${mode})`);
       read();
       schedule();
@@ -493,7 +517,6 @@ module.exports = {
   addKey,
   forgetAll,
   proofOf,
-  proofCode,
   WINDOW_MS,
   SECRET_TTL_MS,
 };
