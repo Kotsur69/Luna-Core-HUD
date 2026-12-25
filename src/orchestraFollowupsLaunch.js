@@ -205,6 +205,7 @@ module.exports = {
   FIXUP_PACKAGE_ID,
   godModeTask,
   godModeOf,
+  hasGodModeMarker,
   intakeScopeOf,
   lockdownExtraTools,
   writeGodModeConfig,

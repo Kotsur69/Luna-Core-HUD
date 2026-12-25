@@ -352,7 +352,7 @@ let hubApi = null;
 const { IntakeServer, writeSessionConfig, removeSessionConfig } = require('./intake');
 const { createFollowupChannel, runStoredLedger } = require('./orchestraFollowups');
 const { createHandbackScanner } = require('./orchestraHandbackScan');
-const { writeGodModeConfig, withGodModeMcp } = require('./orchestraFollowupsLaunch');
+const { writeGodModeConfig, withGodModeMcp, hasGodModeMarker } = require('./orchestraFollowupsLaunch');
 const {
   addWorktree,
   dirtyCount,
@@ -541,7 +541,8 @@ const tabLimitWait = createTabLimitWait({
   isCurrent: isLiveTab,
   isWorking: (session) => (statusBoard.current(session.id) || {}).state === 'working',
   claudeOpen: (session) => runsClaude(session.proc.pid),
-  hasOwner: (session) => Boolean(session.launchTask) || orchestraRuns.ownsSession(session.id),
+  // Not every tab with a task is a worker: the design-pack interview (lunasworkipc.js) is a plain chat.
+  hasOwner: (session) => hasGodModeMarker(session.launchTask) || orchestraRuns.ownsSession(session.id),
   continueTab,
   log: (line) => console.info(line),
 });
