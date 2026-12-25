@@ -26,11 +26,19 @@ import { mountChat } from './views/chat.js';
 import { hostList, menuSessions, chatRoute } from './hostmodel.js';
 import { readLabels } from './sessionlabels.js';
 import { createRunner } from './views/hostrun.js';
+import { createCoalescer } from './coalesce.js';
+import { keepFresh } from './freshness.js';
+import { keepPairLink, restorePairLink } from './pairlink.js';
 import { t } from './i18n.js';
 
 const VIEWS = { today: mountToday, mission: mountMission, todos: mountTodos, life: mountLife, body: mountBody, repos: mountRepos, godmode: mountGodmode, lunaswork: mountLunasWork, memory: mountMemory, host: mountHost, pair: mountPair, chat: mountChat };
 /** A burst of realtime events (a PC pushing 500 units) becomes one pull. */
 const REALTIME_DEBOUNCE_MS = 1500;
+/** ... but a change that keeps changing still shows this often. */
+const REALTIME_MAX_WAIT_MS = 4000;
+/** An open chat follows Claude while it writes (the host sends text about every 300 ms). */
+const CHAT_DEBOUNCE_MS = 250;
+const CHAT_MAX_WAIT_MS = 1000;
 /** A host heartbeats every 30 s (and at once when a chat exits); past this its own list is current. */
 const ENDED_HIDE_MS = 60 * 1000;
 const root = document.getElementById('app');
@@ -48,6 +56,7 @@ let shownUser = null;
 function showApp(user) {
   if (shownUser === user.id) return;
   shownUser = user.id;
+  restorePairLink();
   let view = null;
   let menuSeq = 0;
   /** The menu's running sessions; a failed pull keeps the last list. */
@@ -109,13 +118,15 @@ function showApp(user) {
 
   /** Queued writes of every scope go out first, then the page pulls. */
   const resync = () => cloud.flushAll().finally(() => view.refresh());
-  let timer = 0;
-  cloud.onChange(() => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (document.visibilityState === 'visible') view.refresh();
-    }, REALTIME_DEBOUNCE_MS);
-  });
+  const inChat = () => pageFromHash() === 'chat';
+  cloud.onChange(
+    createCoalescer({
+      run: () => (document.visibilityState === 'visible' ? view.refresh() : null),
+      wait: () => (inChat() ? CHAT_DEBOUNCE_MS : REALTIME_DEBOUNCE_MS),
+      maxWait: () => (inChat() ? CHAT_MAX_WAIT_MS : REALTIME_MAX_WAIT_MS),
+    }),
+  );
+  keepFresh({ mayReload: () => pageFromHash() !== 'pair' && !document.activeElement?.matches?.('input, textarea, select') });
   window.addEventListener('hashchange', () => show(pageFromHash()));
   window.addEventListener('online', resync);
   document.addEventListener('visibilitychange', () => {
@@ -138,14 +149,17 @@ async function boot() {
       } else if (shownUser) {
         // Signed out elsewhere or the session was revoked: drop the cached copy.
         shownUser = null;
-        await cloud.logout().catch(() => {});
+        await cloud.logout({ keepQueued: true }).catch(() => {});
         location.reload();
       }
     }, 0);
   });
   const user = await cloud.user();
   if (user) showApp(user);
-  else renderLogin(root, { onLogin: () => cloud.login() });
+  else {
+    keepPairLink();
+    renderLogin(root, { onLogin: () => cloud.login() });
+  }
 }
 
 boot();

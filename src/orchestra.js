@@ -3148,6 +3148,7 @@ function createOrchestra(deps) {
     patch(id, { state: 'finishing', error: null, detail: null, verifyPhase: null });
     commit();
     let res;
+    const haltsAtStart = halts;
     try {
       const before = findPkg(id);
       const needsVerify = typeof before.verify === 'string' && before.verify.trim().length > 0;
@@ -3159,6 +3160,8 @@ function createOrchestra(deps) {
         res = await recover.guardStep(id, async (step) => {
           const hooks = verifyHooks(plan.id, id);
           const cancelled = () => step.isAborted() || hooks.isCancelled();
+          // Read again right before the push: a Stop during the verify.
+          const stopped = () => halts !== haltsAtStart;
           const runFinish = () =>
             finishPackage(
               {
@@ -3169,7 +3172,7 @@ function createOrchestra(deps) {
                 // An A/B variant is verified, never pushed: only the critic's pick is.
                 ...(before.abOf ? { skipPush: true } : {}),
               },
-              { ...hooks, isCancelled: cancelled },
+              { ...hooks, isCancelled: cancelled, stopped },
             );
           if (!needsVerify) return runFinish();
           const slot = await verifySemaphore.acquire({
@@ -3708,6 +3711,7 @@ function createOrchestra(deps) {
     if (plan.packages.some(sup.isActive)) return { ok: false, error: 'runActive' };
     if (!plan.packages.some((p) => p.state !== 'pending')) return { ok: false, error: 'nothingToLaunch' };
     const planAtFinish = plan;
+    const haltsAtStart = halts;
     let nextIntegration = plan.integrationMode;
     if (sup.INTEGRATION_MODES.includes(o.integration) && integrationFor(plan, o.integration) !== plan.integrationMode) {
       if (o.integration === 'merge' && !(await confirmMerge())) return { ok: false, error: 'mergeDeclined' };
@@ -3723,6 +3727,8 @@ function createOrchestra(deps) {
       }
       if (plan !== planAtFinish || isBusy() || plan.packages.some(sup.isActive)) return { ok: false, error: 'busy' };
     }
+    // A Stop during the waits above: nothing of this plan is merged.
+    if (halts !== haltsAtStart) return { ok: false, error: 'stopped' };
     plan.integrationMode = nextIntegration;
     freezeSettings();
     clearSchedule();
@@ -3833,6 +3839,36 @@ function createOrchestra(deps) {
     onRunEvent('killed');
     commit();
     return true;
+  }
+
+  // halt() calls so far: what was under way when one came in does not push afterwards.
+  let halts = 0;
+
+  /**
+   * Luna's Work Stop: the kill switch, plus what it leaves running or waiting -
+   * a restored or paused plan's resume countdown, a merge in flight, a queued
+   * integration retry. Nothing of this plan merges or pushes afterwards; a
+   * package already verifying is not pushed either.
+   * @param {{planId?:string}} payload
+   * @returns {boolean} false when it is not this plan or there was nothing to stop
+   */
+  function halt(payload) {
+    if (!plan || !payload || payload.planId !== plan.id) return false;
+    recover.cancel('run');
+    // Restored or paused for shutdown: kill() refuses these, yet the countdown
+    // would resume them, merge and push.
+    const held = !plan.started || !!plan.interrupted;
+    if (!held && plan.settled && !finalizer.isRunning()) return false;
+    halts += 1;
+    const killed = kill();
+    if (held) {
+      shutdownResume.drop();
+      clearSchedule();
+      plan.scheduledAt = null;
+      plan.killed = true;
+      commit();
+    }
+    return finalizer.abort('stopped') || killed || held;
   }
 
   /**
@@ -4242,6 +4278,7 @@ function createOrchestra(deps) {
     cancelResume,
     pauseForShutdown,
     kill,
+    halt,
     tick,
     onTurnEnd,
     onUsageLimit,

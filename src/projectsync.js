@@ -25,6 +25,7 @@
 'use strict';
 
 const fs = require('fs');
+const { brokenCopies, renameWithRetry } = require('./safefile');
 const os = require('os');
 const path = require('path');
 const { mergeProjects } = require('./projects');
@@ -128,7 +129,7 @@ function writeAtomic(file, text) {
   const tmp = file.replace(/(\.local)?\.json$/, '.tmp.local.json');
   try {
     fs.writeFileSync(tmp, text, 'utf8');
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
     throw err;
@@ -182,7 +183,10 @@ function createProjectsProvider({ baseFile, localFile, remoteOf = repoRemote }) 
       for (const id of removed) {
         if (validId(id) && !alive.has(PREFIX + id)) gone[PREFIX + id] = seed;
       }
-      return { units, base, gone, doc, baseDoc };
+      // Units only the shipped file lists: after a loss they must not beat a removal.
+      const own = new Set((doc && Array.isArray(doc.projects) ? doc.projects : []).map((p) => p && PREFIX + p.id));
+      const baseOnly = units.map(([k]) => k).filter((k) => !own.has(k));
+      return { units, base, gone, doc, baseDoc, baseOnly, lost: !doc, broken: brokenCopies(localFile) };
     },
 
     /** A project this PC already has keeps its own value (its folder may differ here). */

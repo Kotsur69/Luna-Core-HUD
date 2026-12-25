@@ -47,6 +47,7 @@
 import { t, loc } from './util.js';
 import { onLangChange, onUsageUpdate, onActiveProfile, onUsageVisibility } from './bus.js';
 import { defineWidget } from './registry.js';
+import { everyVisible } from './visibletimer.js';
 import { usageTabKind, googleUsageEntry, visibleUsageSources } from './usagevisibility.js';
 import { agyUsageRowOrder, agyAlwaysListedUsageRows } from '../../agyFamilies.mjs';
 
@@ -879,14 +880,14 @@ defineWidget({
 
     // Refresh the reset labels every 30 s (the countdown is computed locally
     // from resetsAt, with no new network request).
-    const countdown = setInterval(() => {
+    const stopCountdown = everyVisible(() => {
       if (lastGoodUsage || lastOthers.length > 0 || lastAccounts.length > 0) renderUsage();
     }, COUNTDOWN_MS);
 
     // Tick the "updated Xs ago" tooltip every second - a plain attribute
     // write, not a body rebuild, so it can't cause the flicker a full
     // renderUsage() on the same cadence would.
-    const freshness = setInterval(renderFreshness, FRESHNESS_MS);
+    const stopFreshness = everyVisible(renderFreshness, FRESHNESS_MS);
 
     renderUsage();
 
@@ -895,8 +896,8 @@ defineWidget({
       offLang();
       offProfile();
       offVisibility();
-      clearInterval(countdown);
-      clearInterval(freshness);
+      stopCountdown();
+      stopFreshness();
       els = null;
     };
   },

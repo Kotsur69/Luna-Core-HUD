@@ -708,13 +708,13 @@ body::after {
 .moon__lit { fill: var(--neon-magenta); }
 .moon__craters circle { fill: var(--term-bg); opacity: 0.4; }
 
-/* Ambient bob - the only loop. Gated to the full motion tier, written as
+/* Ambient bob. Gated to the full motion tier, written as
    "neither off nor reduced" because full is the default and carries no
    attribute at all - test/modifiers.test.js forbids a block keyed to a
    default axis value. Also off under OS reduced-motion. */
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion='off']):not([data-motion='reduced']) .brand__moon {
-    animation: brand-bob 7s var(--ease-smooth) infinite;
+    animation: brand-bob 7s steps(8, end) infinite;
   }
 }
 /* brand.js toggles .is-blurred on <html> when the window loses focus.
@@ -1039,13 +1039,19 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 var(--glow-siz
    opacity blink. At every other tier the colour alone carries live / working,
    which is how the rest of the HUD already reads that state. The breath scales
    with --glow-size-sm, so a flat (glow: off) theme gets no pulse at all.
-   Paused while the window is blurred - brand.js owns .is-blurred on <html>. */
+   Paused while the window is blurred - brand.js owns .is-blurred on <html>.
+
+   steps(), not an easing curve, on every loop in the HUD. A curve repaints the
+   page on every display frame for as long as it runs, and these never stop:
+   four of them cost more than the terminal itself (half of the renderer's CPU
+   and two thirds of the GPU process). At 4-8 steps per half cycle a 9px dot
+   looks the same. test/animation-cost.test.js keeps it that way. */
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion='off']):not([data-motion='reduced']) .dot--live {
-    animation: status-breathe 2.4s var(--ease-smooth) infinite;
+    animation: status-breathe 2.4s steps(8, end) infinite;
   }
   :root:not([data-motion='off']):not([data-motion='reduced']) .led--working {
-    animation: blink 0.9s infinite;
+    animation: blink 0.9s steps(4, end) infinite;
   }
 }
 :root.is-blurred .dot--live,
@@ -1287,7 +1293,7 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 var(--glow-siz
   line-height: 1;
   color: var(--text-dim);
 }
-.tab__status.is-working { color: var(--neon-cyan); animation: tab-status-pulse 1.4s ease-in-out infinite; }
+.tab__status.is-working { color: var(--neon-cyan); animation: tab-status-pulse 1.4s steps(5, end) infinite; }
 .tab__status.is-done { color: var(--good); }
 .tab__status.is-approval { color: var(--warn, #ffd86b); animation: tab-status-blink 0.9s steps(1, end) infinite; }
 .tab__status.is-limit { color: var(--warn, #ffd86b); }
@@ -1297,6 +1303,11 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 var(--glow-siz
 @keyframes tab-status-blink { 50% { opacity: 0.2; } }
 :root[data-motion='off'] .tab__status,
 :root[data-motion='reduced'] .tab__status { animation: none; }
+/* Nobody is looking at the HUD. "none" rather than "paused": a pulse frozen
+   halfway would leave the mark dim. The blinking '!' (a session waits for an
+   approval) keeps going on purpose - it is there to be noticed from another
+   window, and at two repaints a second it costs nothing. */
+:root.is-blurred .tab__status.is-working { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .tab__status { animation: none; }
 }
@@ -1487,7 +1498,8 @@ input[type="range"]:focus::-webkit-slider-thumb { box-shadow: 0 0 var(--glow-siz
   transition: color var(--dur-fast) var(--ease-sharp), border-color var(--dur-fast) var(--ease-sharp), transform var(--dur-normal) var(--ease-smooth);
 }
 .usage-refresh:hover { color: var(--neon-cyan); border-color: var(--neon-cyan); }
-.usage-refresh.is-spinning { animation: usage-spin 0.6s linear infinite; }
+.usage-refresh.is-spinning { animation: usage-spin 0.6s steps(12, end) infinite; }
+:root.is-blurred .usage-refresh.is-spinning { animation-play-state: paused; }
 @keyframes usage-spin { to { transform: rotate(360deg); } }
 
 /* The tile body is ONE grid with the usage columns (see .usage-grid below):
@@ -1805,8 +1817,9 @@ input[type="number"].claude-account-reserve__input {
     color-mix(in srgb, var(--good) 22%, transparent) 50%,
     transparent 100%
   );
-  animation: skill-sweep 1.15s linear infinite;
+  animation: skill-sweep 1.15s steps(16, end) infinite;
 }
+:root.is-blurred .skill-tile.is-running::after { animation: none; }
 @keyframes skill-sweep {
   from { transform: translateX(-100%); }
   to { transform: translateX(100%); }
@@ -1880,8 +1893,9 @@ input[type="number"].claude-account-reserve__input {
 .afile.is-live .afile__dot {
   background: var(--neon-cyan);
   box-shadow: 0 0 var(--glow-size-sm) var(--neon-cyan);
-  animation: afile-pulse 1.2s ease-in-out infinite;
+  animation: afile-pulse 1.2s steps(5, end) infinite;
 }
+:root.is-blurred .afile.is-live .afile__dot { animation: none; }
 
 @keyframes afile-pulse {
   0%, 100% { opacity: 1; }
@@ -2446,8 +2460,9 @@ input[type="number"].claude-account-reserve__input {
 .mcp-item--live .mcp-item__dot {
   background: var(--neon-cyan);
   box-shadow: 0 0 var(--glow-size-sm) var(--neon-cyan);
-  animation: afile-pulse 1.2s ease-in-out infinite;
+  animation: afile-pulse 1.2s steps(5, end) infinite;
 }
+:root.is-blurred .mcp-item--live .mcp-item__dot { animation: none; }
 
 .mcpcall-heading {
   margin: var(--space-5) 0 var(--space-3);
@@ -5303,7 +5318,8 @@ body.is-arranging .panel__grip { cursor: grabbing; }
 /* No plan yet: a hollow dot. */
 .orchestra-runs__chip.is-none .orchestra-runs__dot { background: transparent; box-shadow: inset 0 0 0 1px var(--text-dim); }
 @media (prefers-reduced-motion: no-preference) {
-  .orchestra-runs__chip.is-running .orchestra-runs__dot { animation: orchestra-runs-pulse 2s var(--ease-smooth) infinite; }
+  .orchestra-runs__chip.is-running .orchestra-runs__dot { animation: orchestra-runs-pulse 2s steps(6, end) infinite; }
+  :root.is-blurred .orchestra-runs__chip.is-running .orchestra-runs__dot { animation: none; }
 }
 @keyframes orchestra-runs-pulse {
   50% { opacity: 0.45; }
@@ -5734,8 +5750,9 @@ section.orchestra__planrun {
   border-right-color: transparent;
   border-radius: 50%;
   vertical-align: -0.05em;
-  animation: orch-spin 0.8s linear infinite;
+  animation: orch-spin 0.8s steps(12, end) infinite;
 }
+:root.is-blurred .orchestra__actions .pad-send.is-busy::before { animation-play-state: paused; }
 @keyframes orch-spin { to { transform: rotate(360deg); } }
 
 /* ---- Mission Control: mail cleanup + calendar widgets ------------------

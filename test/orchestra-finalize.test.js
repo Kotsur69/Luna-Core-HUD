@@ -198,7 +198,7 @@ const pkg = (id, todoAts) => ({
   model: 'sonnet',
 });
 
-function setup({ integrateMerge, stored = null, integrateTimeoutMs = 60_000 } = {}) {
+function setup({ integrateMerge, finishPackage = null, stored = null, integrateTimeoutMs = 60_000 } = {}) {
   let clock = 1_000_000;
   let seq = 0;
   const log = { sessions: [], events: [], saved: null, merges: 0 };
@@ -220,7 +220,7 @@ function setup({ integrateMerge, stored = null, integrateTimeoutMs = 60_000 } = 
       return { id: `s${seq}` };
     },
     closeSession: (id) => alive.delete(id),
-    finishPackage: async (p) => ({ ok: true, headSha: `${p.id}5678aaa`, files: [] }),
+    finishPackage: finishPackage || (async (p) => ({ ok: true, headSha: `${p.id}5678aaa`, files: [] })),
     writePty: (id) => alive.has(id),
     sessionAlive: (id) => alive.has(id),
     workerSettings: () => ({ model: 'opus', permissionMode: 'bypassPermissions', integration: 'merge', allowedTools: [] }),
@@ -328,4 +328,47 @@ test('normalizeStoredPlan: only a stored "running" integration becomes interrupt
   assert.deepEqual([of({ state: 'done' }).state, of({ state: 'failed', error: 'pushFailed' }).error], ['done', 'pushFailed']);
   assert.equal(of({ state: 'nonsense' }).state, 'idle');
   assert.equal(of(undefined).state, 'idle');
+});
+
+test("controller: halt (Luna's Work Stop) ends a merge in flight at once and nothing runs again", async () => {
+  const s = await hungFinalize({ integrateMerge: never });
+  assert.equal(s.orch.halt({ planId: 'other' }), false, 'another plan is left alone');
+  assert.equal(s.orch.view().killed, false);
+  assert.equal(s.orch.halt({ planId: s.planId }), true);
+  await until(() => !s.orch.isBusy());
+  await s.flush();
+  assert.equal(s.orch.view().killed, true);
+  assert.deepEqual([s.integ().state, s.integ().error], ['failed', 'stopped']);
+  assert.ok(s.log.events.includes('integrationAborted'));
+  assert.equal(s.log.merges, 1);
+});
+
+test('controller: halt on a restored plan being finished (not started) aborts that merge', async () => {
+  const s = await hungFinalize({ integrateMerge: never });
+  const r = setup({ integrateMerge: never, stored: s.log.saved });
+  const finishing = r.orch.finishRun({ planId: s.planId });
+  await until(() => r.integ().running === true);
+  assert.equal(r.orch.view().started, false);
+  assert.equal(r.orch.halt({ planId: s.planId }), true);
+  await finishing;
+  await r.flush();
+  assert.equal(r.orch.view().killed, true);
+  assert.deepEqual([r.integ().state, r.integ().error], ['failed', 'stopped']);
+  // Leave the first controller's hung pass behind cleanly.
+  s.orch.onSystemResume();
+});
+
+test('controller: halt tells a package already finishing not to push', async () => {
+  let hooks = null;
+  let done = null;
+  const s = setup({ integrateMerge: never, finishPackage: (_p, h) => ((hooks = h), new Promise((resolve) => (done = resolve))) });
+  const { plan } = await s.orch.makePlan(s.ctx);
+  await s.orch.launch({ planId: plan.id, integration: 'merge' });
+  s.orch.onTurnEnd('s1', turn('LUNA_DONE a'));
+  await until(() => hooks !== null);
+  assert.equal(hooks.stopped(), false);
+  s.orch.halt({ planId: plan.id });
+  assert.equal(hooks.stopped(), true);
+  done({ ok: false, stage: 'verifyCancelled', detail: 'stopped' });
+  await s.flush();
 });

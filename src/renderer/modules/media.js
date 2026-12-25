@@ -26,6 +26,7 @@
 import { t } from './util.js';
 import { onLangChange, onMediaUpdate } from './bus.js';
 import { defineWidget } from './registry.js';
+import { watchFeed } from './feedwatch.js';
 
 const TITLE_MAX = 40;
 const ARTIST_MAX = 32;
@@ -142,6 +143,8 @@ defineWidget({
       latest = state;
       renderInfo();
     });
+    // Main reads the player only while the deck is on screen, and at once when it comes back.
+    const offWatch = watchFeed('media', root.querySelector('.media-deck'));
     const offLang = onLangChange(renderInfo);
 
     els.prev.addEventListener('click', () => {
@@ -210,6 +213,7 @@ defineWidget({
 
     return () => {
       offMedia();
+      offWatch();
       offLang();
       els = null;
     };

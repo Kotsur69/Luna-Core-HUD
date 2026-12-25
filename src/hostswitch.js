@@ -9,6 +9,7 @@
 //   start({makeDefault, hideWindows})  startHost() on the HUD's own cloud
 //   stop()                             the host's own Stop: tray, heartbeat,
 //                                      host_commands loop, keep-awake, chats
+//   pair()                             the QR code to pair a phone, on this screen
 //   makeDefault()                      `--host --make-default`: the default
 //                                      flag, starting host mode if it is off
 //   status()                           {on, isDefault, machine}
@@ -90,9 +91,15 @@ function createHostSwitch({ machine, startHost, hud, windows, isDefault, log = c
     return status();
   }
 
+  /** Only while host mode is on: a phone paired with a host that is off gets no answer. */
+  function pair() {
+    if (!host) return { ok: false, reason: 'off' };
+    return host.pair() ? status() : { ok: false, reason: 'notLoggedIn' };
+  }
+
   const makeDefault = () => start({ makeDefault: true });
 
-  return { start, stop, makeDefault, status, isOn: () => Boolean(host) };
+  return { start, stop, pair, makeDefault, status, isOn: () => Boolean(host) };
 }
 
 module.exports = { createHostSwitch };

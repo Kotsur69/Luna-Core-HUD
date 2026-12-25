@@ -246,3 +246,47 @@ test('the cloud body is validated', () => {
   a.sync();
   assert.deepEqual(notes(a.budget()), ['ok']);
 });
+
+// ---- first sync: defaults and a torn meta file never beat real data --------------
+
+test('first sync with an existing file: untouched defaults do not beat the real income', () => {
+  const { clock, a, b } = setup();
+  a.apply('setIncome', { amount: 9000, payday: 10 });
+  a.sync();
+  // B's file exists (one expense) and is newer than A's income, but its income is untouched.
+  b.apply('addExpense', expense(20, 'from B'));
+  const later = new Date(clock.t + 60_000);
+  fs.utimesSync(b.budgetFile, later, later);
+  clock.t += 120_000;
+  b.sync();
+  assert.equal(b.budget().income.amount, 9000);
+  assert.deepEqual(notes(b.budget()), ['from B']);
+});
+
+test('a torn meta file does not make old local units look new', () => {
+  const { clock, a, b } = setup();
+  a.apply('setIncome', { amount: 5000, payday: 10 });
+  b.sync();
+  a.sync();
+  b.sync();
+  clock.t += 60_000;
+  a.apply('setIncome', { amount: 9000, payday: 10 });
+  a.sync();
+  fs.writeFileSync(path.join(path.dirname(b.budgetFile), 'life-sync.local.json'), '{"v":1,"sn');
+  // B's file was touched after A's edit (any write bumps the mtime).
+  const later = new Date(clock.t + 30_000);
+  fs.utimesSync(b.budgetFile, later, later);
+  clock.t += 60_000;
+  b.sync();
+  assert.equal(b.budget().income.amount, 9000);
+});
+
+test('the meta file is written atomically', (t) => {
+  const { a } = setup();
+  a.apply('addExpense', expense(1, 'x'));
+  const renames = [];
+  const real = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => (renames.push(path.basename(to)), real(from, to)));
+  a.sync();
+  assert.ok(renames.includes('life-sync.local.json'));
+});

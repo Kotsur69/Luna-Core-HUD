@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { SLOW_GIT_TIMEOUT_MS } = require('../src/gitTimeouts');
 const { gitFailure } = require('../src/worktrees');
 const checkpoint = require('../src/lunasworkCheckpoint');
 const { commitDesignPack } = require('../src/lunasworkPackCommit');
@@ -103,7 +104,8 @@ test('checkpoint: fetchFailed always has a detail, also for output that is not a
   const res = await checkpoint.createCheckpoints({ execImpl: fake.execImpl }).tagIteration({ repoPath: 'x', runId: 'r1', iteration: 1 });
   assert.equal(res.error, 'fetchFailed', JSON.stringify(res));
   assert.match(res.detail, /not a commit sha: garbage/);
-  assert.ok(fake.timeouts.every((ms) => ms === checkpoint.GIT_TIMEOUT_MS));
+  // The fetch moves data, so it gets the longer limit (src/gitTimeouts.js); the rest keep the default.
+  assert.deepEqual([...new Set(fake.timeouts)].sort((x, y) => x - y), [checkpoint.GIT_TIMEOUT_MS, SLOW_GIT_TIMEOUT_MS]);
 });
 
 test('checkpoint: a failing runner that says nothing still yields a detail', async () => {
@@ -205,7 +207,9 @@ test('graph: default git timeout unchanged (60 s); a killed read-tree note says 
   const { res, timeouts } = await graphWithKilledReadTree(t);
   assert.equal(res.codemaps, 'failed', JSON.stringify(res));
   assert.match(res.notes.join('\n'), /codemaps not staged: git timed out after 60s/);
-  assert.ok(timeouts.every((ms) => ms === 60 * 1000));
+  // Fetch, checkout, merge and push get the longer limit (src/gitTimeouts.js).
+  assert.ok(timeouts.every((ms) => ms === 60 * 1000 || ms === SLOW_GIT_TIMEOUT_MS), timeouts.join(' '));
+  assert.ok(timeouts.includes(60 * 1000));
 });
 
 test('graph: gitTimeoutMs reaches every git call, the scratch-index steps too', async (t) => {

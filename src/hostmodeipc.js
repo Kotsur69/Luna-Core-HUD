@@ -9,7 +9,7 @@
 
 'use strict';
 
-const ACTIONS = Object.freeze(['status', 'start', 'stop', 'make-default']);
+const ACTIONS = Object.freeze(['status', 'start', 'stop', 'pair', 'make-default']);
 
 /** Renderer payload -> an action name, or null. Only the exact strings count. */
 function validAction(payload) {
@@ -29,6 +29,7 @@ function runHostMode(control, payload) {
   try {
     if (action === 'start') return control.start();
     if (action === 'stop') return control.stop();
+    if (action === 'pair') return control.pair();
     if (action === 'make-default') return control.makeDefault();
     return control.status();
   } catch (err) {

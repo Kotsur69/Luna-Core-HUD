@@ -365,3 +365,41 @@ test('mediaInfoView renders macOS empty/unsupported notes and i18n keys exist in
     assert.equal(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(plMatch[2]), false, `Polish key ${key} must not contain diacritics`);
   }
 });
+
+// ---- Windows: the sample comes from the poll worker --------------------------
+
+test('sampleMedia asks the poll worker on win32', async () => {
+  const query = async (name) => (name === 'media' ? '{"title":"T","artist":"A","appId":"x","isPlaying":true}' : '');
+  assert.deepEqual(await sampleMedia({ platform: 'win32', query }), { title: 'T', artist: 'A', appId: 'x', isPlaying: true });
+  assert.equal(await sampleMedia({ platform: 'win32', query: async () => '' }), null);
+});
+
+test('MediaSampler pushes the first sample after every start, and logs a failed read once', async () => {
+  const { MediaSampler } = require('../src/media');
+  const seen = [];
+  const logs = [];
+  let fail = false;
+  const sampler = new MediaSampler(60000, (s) => seen.push(s), {
+    platform: 'win32',
+    query: async () => { if (fail) throw new Error('worker down'); return ''; },
+    log: (m) => logs.push(m),
+  });
+  for (let i = 0; i < 2; i += 1) {
+    sampler.start();
+    await new Promise(setImmediate);
+    await sampler.tick();
+    sampler.stop();
+  }
+  assert.deepEqual(seen, [null, null]);
+  fail = true;
+  await sampler.tick();
+  await sampler.tick();
+  assert.equal(sampler.current(), null);
+  assert.deepEqual(logs, ['now-playing read failed: worker down']);
+});
+
+test('unpackedPath points a helper inside app.asar at its unpacked copy', () => {
+  const { unpackedPath } = require('../src/media');
+  assert.equal(unpackedPath('C:\\L\\resources\\app.asar\\helpers\\x.ps1'), 'C:\\L\\resources\\app.asar.unpacked\\helpers\\x.ps1');
+  assert.equal(unpackedPath('C:\\repo\\helpers\\x.ps1'), 'C:\\repo\\helpers\\x.ps1');
+});

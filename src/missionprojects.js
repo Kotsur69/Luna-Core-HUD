@@ -21,6 +21,7 @@
 
 const fs = require('fs');
 const paths = require('./paths');
+const { saveJson, readForWrite } = require('./safefile');
 const { validKey } = require('./missionledgersync');
 
 const FILE_NAME = 'mission-projects.local.json';
@@ -71,9 +72,12 @@ function loadProjects(file = defaultFile()) {
   }
 }
 
+/** For a read-modify-write: throws on a locked file instead of starting empty. */
+const loadForWrite = (file) => normalize(readForWrite(file));
+
 function save(next, file) {
   if (file === defaultFile()) paths.ensureUserDir();
-  fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  saveJson(file, next);
   return next;
 }
 
@@ -81,7 +85,7 @@ function save(next, file) {
 function setClass(key, cls, file = defaultFile()) {
   if (!validKey(key)) throw new Error('bad project key');
   if (cls !== null && !CLASSES.includes(cls)) throw new Error('bad class');
-  const cur = loadProjects(file);
+  const cur = loadForWrite(file);
   const classes = Object.fromEntries(Object.entries(cur.classes).filter(([k]) => k !== key));
   if (cls) classes[key] = cls;
   if (Object.keys(classes).length > MAX_CLASSES) throw new Error('too many projects');
@@ -90,7 +94,7 @@ function setClass(key, cls, file = defaultFile()) {
 
 /** Replaces the pinned list; invalid entries are dropped, not thrown. */
 function setPinned(list, file = defaultFile()) {
-  return save({ ...loadProjects(file), pinned: normalizePinned(list) }, file);
+  return save({ ...loadForWrite(file), pinned: normalizePinned(list) }, file);
 }
 
 /**
@@ -100,7 +104,7 @@ function setPinned(list, file = defaultFile()) {
  */
 function setPin(key, on, name, file = defaultFile()) {
   if (!validKey(key)) throw new Error('bad project key');
-  const cur = loadProjects(file);
+  const cur = loadForWrite(file);
   const entry = cur.pinned.find((p) => p.key === key) ||
     cur.unpinned.find((p) => p.key === key) || { key, name, folders: [] };
   if (typeof entry.name !== 'string' || !PIN_NAME_RE.test(entry.name)) throw new Error('bad project name');

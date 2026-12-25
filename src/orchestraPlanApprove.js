@@ -148,7 +148,14 @@ function createPlanApprover(deps) {
     try {
       const merged = await mergePlanBranch({ repoPath, target, gitTimeoutMs: deps.gitTimeoutMs }, deps.execImpl || execFile);
       if (!merged.ok) return merged;
-      const imported = importPlanTodos(deps.readTodos(projectId), merged.planText, { runSlug: target.runSlug, now: now() });
+      let current;
+      try {
+        current = deps.readTodos(projectId, { strict: true });
+      } catch (err) {
+        console.error('[orchestra] plan to-dos not imported:', err && err.message);
+        return refuse('todoWriteFailed');
+      }
+      const imported = importPlanTodos(current, merged.planText, { runSlug: target.runSlug, now: now() });
       if (!imported.ok) return refuse(imported.error);
       if (imported.created > 0) {
         if (!deps.writeTodos(projectId, imported.list)) return refuse('todoWriteFailed');

@@ -91,8 +91,7 @@ function signCommand(session, over = {}) {
 function auth(over = {}) {
   return createHostAuth({
     host: HOST,
-    rpId: RP_ID,
-    origin: ORIGIN,
+    sites: [{ rpId: RP_ID, origin: ORIGIN }],
     keysPath,
     noncesPath,
     now: () => clock,
@@ -386,4 +385,13 @@ test('a corrupt nonce store fails closed', () => {
 test('every reason code is distinct', () => {
   const values = Object.values(REASONS);
   assert.equal(new Set(values).size, values.length);
+});
+
+test('phoneSites: the saved address first, the public one always, nothing but https', () => {
+  const { phoneSites, DEFAULT_RP_ID } = require('../src/hostauth');
+  const own = { rpId: DEFAULT_RP_ID, origin: `https://${DEFAULT_RP_ID}`, url: `https://${DEFAULT_RP_ID}/` };
+  assert.deepEqual(phoneSites(null), [own]);
+  assert.deepEqual(phoneSites('http://plain.example'), [own]);
+  assert.deepEqual(phoneSites(own.url), [own], 'not listed twice');
+  assert.deepEqual(phoneSites('https://my.example/luna/'), [{ rpId: 'my.example', origin: 'https://my.example', url: 'https://my.example/luna/' }, own]);
 });

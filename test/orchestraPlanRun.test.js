@@ -528,7 +528,13 @@ test('finishPackage: build runs are untouched by the guard', async () => {
   const git = fakeGit({ statusZ: z(' M src/main.js') });
   const res = await finishPackage({ ...basePkg, verify: 'npm test' }, deps(git, null));
   assert.equal(res.ok, true);
-  assert.ok(!git.calls.some((c) => c.includes('-z') || c.startsWith('--literal-pathspecs')));
+  // The guard's own calls: a NUL status, a name-status diff, and the revert (the
+  // env file check, which every run has, also uses -z).
+  const ofGuard = /^status .*-z|--name-status|^--literal-pathspecs (rm|checkout|commit)\b/;
+  assert.deepEqual(git.calls.filter((c) => ofGuard.test(c)), []);
+  const guarded = fakeGit({ statusZ: z(' M src/main.js') });
+  await finishPackage({ ...basePkg, planRun: topicRun }, deps(guarded));
+  assert.ok(guarded.calls.some((c) => ofGuard.test(c)), 'the same pattern does see the guard at work');
 });
 
 // ---------------------------------------------------------------------------

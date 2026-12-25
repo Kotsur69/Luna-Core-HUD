@@ -18,6 +18,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const paths = require('./paths');
+const { saveJson, readForWrite } = require('./safefile');
 
 const FILE_NAME = 'mission-news.local.json';
 
@@ -129,10 +130,16 @@ function normalizeNews(raw) {
   };
 }
 
-function loadNews(file = paths.local(FILE_NAME)) {
+/**
+ * @param {string} [file]
+ * @param {{strict?: boolean}} [opts] strict, for the editor that saves the
+ *   whole list back: a locked file throws instead of reading as empty.
+ */
+function loadNews(file = paths.local(FILE_NAME), { strict = false } = {}) {
   try {
-    return normalizeNews(JSON.parse(fs.readFileSync(file, 'utf8')));
-  } catch {
+    return normalizeNews(readForWrite(file));
+  } catch (err) {
+    if (strict) throw err;
     return { sources: [], topics: [] };
   }
 }
@@ -141,7 +148,7 @@ function loadNews(file = paths.local(FILE_NAME)) {
 function saveNews(raw, file = paths.local(FILE_NAME)) {
   const next = normalizeNews(raw);
   if (file === paths.local(FILE_NAME)) paths.ensureUserDir();
-  fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  saveJson(file, next);
   return next;
 }
 

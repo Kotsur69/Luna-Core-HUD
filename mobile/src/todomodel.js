@@ -101,6 +101,21 @@ export function toggleManualUnit(key, item, now = Date.now()) {
   return v ? { k: `${key}:${item.at}`, v, u: stampAfter(u, now), d: null } : null;
 }
 
+/** Tags a list row shows before it says "+N"; the card sheet shows them all. */
+export const ROW_TAGS = 2;
+/** `run:<id>` names the God Mode run a card came from: noise in a list. */
+const RUN_TAG_RE = /^run:/;
+
+/**
+ * The tag chips of a list row: the first ROW_TAGS plain tags and how many are
+ * left. Steer has a chip of its own and run ids stay in the sheet.
+ * @returns {{shown: string[], more: number}}
+ */
+export function rowTags(item) {
+  const all = (Array.isArray(item.tags) ? item.tags : []).filter((tag) => tag !== STEER_TAG && !RUN_TAG_RE.test(tag));
+  return { shown: all.slice(0, ROW_TAGS), more: Math.max(0, all.length - ROW_TAGS) };
+}
+
 /** Whether the item carries `tag`. */
 export function hasTag(item, tag) {
   return Array.isArray(item.tags) && item.tags.includes(tag);
@@ -121,6 +136,32 @@ export function toggleTagUnit(key, item, tag, now = Date.now()) {
   const next = had ? tags.filter((x) => x !== tag) : [...tags, tag];
   const v = normalizeTodo(next.length ? { ...rest, tags: next } : rest);
   return v ? { k: `${key}:${item.at}`, v, u: stampAfter(u, now), d: null } : null;
+}
+
+/**
+ * One card set to a state, built from the card as the mirror holds it NOW. A
+ * sheet can stay open while a PC edits or deletes its card: a unit built from
+ * the copy it was opened with would carry the newest stamp, so it would undo
+ * that edit on every machine, or bring a deleted card back.
+ * `want` names the state (never "flip"), so a card already there is left alone.
+ * @param {Record<string, object>} mirror
+ * @param {string} key
+ * @param {number} at the card's id
+ * @param {{done?: boolean, steer?: boolean, manual?: boolean, deleted?: true}} want
+ * @returns {{unit: object|null, reason: ''|'gone'|'same'|'cut'|'full'}}
+ */
+export function cardChange(mirror, key, at, want, now = Date.now()) {
+  const list = lists(mirror || {}).find((l) => l.key === key);
+  const item = list ? list.items.find((i) => i.at === at) : null;
+  if (!item) return { unit: null, reason: 'gone' };
+  if (want.deleted) return { unit: deleteUnit(key, item, now), reason: '' };
+  if (isCut(item)) return { unit: null, reason: 'cut' };
+  let unit = null;
+  if ('done' in want && item.done !== want.done) unit = toggleUnit(key, item, now);
+  else if ('manual' in want && (item.manual === true) !== want.manual) unit = toggleManualUnit(key, item, now);
+  else if ('steer' in want && hasTag(item, STEER_TAG) !== want.steer) unit = toggleTagUnit(key, item, STEER_TAG, now);
+  else return { unit: null, reason: 'same' };
+  return unit ? { unit, reason: '' } : { unit: null, reason: 'full' };
 }
 
 /** A tombstone: beats every older version of the item on every machine. */

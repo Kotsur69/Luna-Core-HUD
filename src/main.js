@@ -139,7 +139,9 @@ const {
   findSessionIdForProject,
 } = require('./hotkeys');
 // Localhost port tracker (7B): passive scan of listening ports + kill.
-const { killProcess, PortWatcher } = require('./ports');
+const { killProcess, PortWatcher, scanPortsVia } = require('./ports');
+const { PollWorker } = require('./pollWorker');
+const { FeedGate, registerFeedGateIpc, followWindow } = require('./feedgate');
 
 // MCP server health: config + transcript-mined usage, and an on-demand probe.
 const { getMcpHealth, probeServer } = require('./mcphealth');
@@ -644,6 +646,19 @@ let sessionSeq = 0;
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+// Windows: ports, GPU and media samples come from one long-lived PowerShell,
+// and only while a widget shows them. Elsewhere the pollers run as they always
+// did (lsof / osascript, no GPU reading).
+const pollWorker = process.platform === 'win32' ? new PollWorker() : null;
+const pollQuery = pollWorker ? (name) => pollWorker.request(name) : undefined;
+const feedGate = new FeedGate();
+
+/** Lets the gate run a poller on Windows; starts it for good everywhere else. */
+function runSampler(feed, sampler) {
+  if (pollWorker) feedGate.attach(feed, sampler);
+  else sampler.start();
+}
+
 /** @type {PortWatcher | null} */
 let portWatcher = null;
 /** @type {UsageWatcher | null} */
@@ -965,6 +980,7 @@ function createWindow() {
     },
   });
 
+  followWindow(mainWindow, feedGate);
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // Two keyboard namespaces, deliberately kept apart:
@@ -1501,7 +1517,8 @@ const intakeServer = new IntakeServer({
     const session = sessions.get(sessionId);
     if (!session) return null;
     return {
-      read: () => readTodos(session.projectId),
+      // strict: an unreadable file fails the tool call instead of listing nothing.
+      read: () => readTodos(session.projectId, { strict: true }),
       write: (list) => {
         const ok = writeTodos(session.projectId, list);
         // The widget repaints from disk (merging any unsaved local edit).
@@ -1903,6 +1920,7 @@ const lunaswork = createLunasWorkRuntime({
   onTodosChanged: (projectId) => send('todo:changed', { projectId }),
   orchestra: lunasworkGodMode,
   builder: lunasworkBuilder,
+  lang: () => readUiPrefs().lang,
   secretStore: lunasworkSecrets,
   // Which asset-library keys are stored (booleans only) for the Director's asset casting.
   assetKeyStatus: () => lunasworkAssetKeys.status(),
@@ -2932,8 +2950,8 @@ function startPortWatcher() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('ports:update', ports);
     }
-  });
-  portWatcher.start();
+  }, undefined, pollQuery ? { scan: () => scanPortsVia(pollQuery) } : {});
+  runSampler('ports', portWatcher);
 }
 
 // ---- Passive Observer: subscription usage limits (5h + week) -----------
@@ -3066,8 +3084,8 @@ const ENABLE_TELEMETRY = true;
 
 function startTelemetryWatcher() {
   if (!ENABLE_TELEMETRY) return;
-  gpuSampler = new GpuSampler();
-  gpuSampler.start();
+  gpuSampler = new GpuSampler(undefined, { query: pollQuery });
+  runSampler('gpu', gpuSampler);
   telemetryWatcher = new TelemetryWatcher((payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       // Stamped on here, not inside telemetry.js: gpuSampler runs on its own
@@ -3095,8 +3113,10 @@ function startMediaWatcher() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('media:update', state);
     }
-  });
-  mediaSampler.start();
+  }, { query: pollQuery });
+  runSampler('media', mediaSampler);
+  // Voice ducking reads the player's state with or without the widget.
+  feedGate.hold('media', readUiPrefs().voiceDuckingEnabled === true);
 }
 
 // ---- Clipboard history ------------------------------------------------------
@@ -3872,6 +3892,12 @@ function registerIpc() {
     }),
     isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });
+  // Which of the ports / GPU / media feeds are on screen; the others are not sampled.
+  registerFeedGateIpc({
+    ipcMain,
+    gate: feedGate,
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
+  });
   // Settings -> Luna's Work -> Asset library keys: status (booleans) and set only.
   registerAssetKeyIpc({ ipcMain, keys: lunasworkAssetKeys });
   // Clone a GitHub repo from a URL (PC first: the phone's repo.clone, same rules and path).
@@ -3984,7 +4010,7 @@ function registerIpc() {
     // The HUD panel: lunaswork:event pushes, steer cards and the evidence folder.
     send,
     todos: {
-      read: readTodos,
+      read: (id) => readTodos(id, { strict: true }),
       write: writeTodos,
       changed: (projectId) => {
         send('todo:changed', { projectId });
@@ -4082,7 +4108,7 @@ function registerIpc() {
     todoProjects: () => projects,
     memoryProjectOf: (folder) => projectFromRepoKey(memoryRepoKeys.resolve(folder).key),
     todos: {
-      read: readTodos,
+      read: (id) => readTodos(id, { strict: true }),
       write: writeTodos,
       changed: (projectId) => {
         send('todo:changed', { projectId });
@@ -4545,11 +4571,23 @@ function registerIpc() {
     const session = resolveSession(sessionId);
     // Opening a list also pulls the other PCs' changes (todo:changed repaints).
     if (todoSync) todoSync.soon();
-    return readTodos(session ? session.projectId : null);
+    // strict: rejecting keeps the widget's list; an empty answer would clear it.
+    return readTodos(session ? session.projectId : null, { strict: true });
   });
-  ipcMain.handle('todo:write', (_event, list, sessionId) => {
+  // The widget's read: the list with the project it belongs to, so the save names it.
+  ipcMain.handle('todo:load', (_event, sessionId) => {
     const session = resolveSession(sessionId);
-    const ok = writeTodos(session ? session.projectId : null, list);
+    if (todoSync) todoSync.soon();
+    const projectId = (session && session.projectId) || null;
+    return { projectId, items: readTodos(projectId, { strict: true }) };
+  });
+  ipcMain.handle('todo:write', (_event, list, sessionId, projectId) => {
+    const session = resolveSession(sessionId);
+    const current = (session && session.projectId) || null;
+    // The tab may show another project by now; only a known one may be named.
+    const target = projectId === undefined ? current : projectId;
+    if (target !== null && target !== current && !projects.some((p) => p.id === target)) return false;
+    const ok = writeTodos(target, list);
     if (ok && todoSync) todoSync.soon();
     return ok;
   });
@@ -4791,6 +4829,7 @@ function registerIpc() {
         /* not Win11, or an Electron that predates the API - stays opaque */
       }
     }
+    if (next) feedGate.hold('media', next.voiceDuckingEnabled === true);
     if (next && narrationManager) {
       narrationManager.setEnabled(next.soundEnabled);
       narrationManager.setVolume(next.soundVolume);
@@ -5167,6 +5206,8 @@ app.whenReady().then(() => {
  * (macOS Cmd+Q) and `window-all-closed` can call it safely.
  */
 function stopSystemWidgets() {
+  feedGate.close();
+  if (pollWorker) pollWorker.stop();
   if (gpuSampler) {
     gpuSampler.stop();
     gpuSampler = null;

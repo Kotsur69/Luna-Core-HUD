@@ -241,8 +241,9 @@
 /* Running packages breathe; everything else stays still. */
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion='off']):not([data-motion='reduced']) .lm-node.is-active .lm-node__box {
-    animation: lm-breathe 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation: lm-breathe 2.4s steps(8, end) infinite;
   }
+  :root.is-blurred:not([data-motion='off']):not([data-motion='reduced']) .lm-node.is-active .lm-node__box { animation: none; }
 }
 @keyframes lm-breathe {
   0%, 100% { stroke-opacity: 1; }

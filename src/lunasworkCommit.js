@@ -23,6 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { gitTimeoutFor } = require('./gitTimeouts');
 const { withScratchIndex } = require('./gitScratchIndex');
 const { gitFailure } = require('./worktrees');
 
@@ -52,9 +53,11 @@ function createCommitter(deps = {}) {
   const execImpl = typeof deps.execImpl === 'function' ? deps.execImpl : execFile;
   const tmpBase = typeof deps.tmpBase === 'string' && deps.tmpBase ? deps.tmpBase : undefined;
   const envOf = () => (typeof deps.env === 'function' ? deps.env() : process.env);
-  const timeoutMs = Number.isInteger(deps.gitTimeoutMs) && deps.gitTimeoutMs > 0 ? deps.gitTimeoutMs : GIT_TIMEOUT_MS;
+  const ownTimeout = Number.isInteger(deps.gitTimeoutMs) && deps.gitTimeoutMs > 0 ? deps.gitTimeoutMs : null;
 
   function git(cwd, args, extraEnv = {}) {
+    // The fast-forward of the checkout gets minutes (src/gitTimeouts.js).
+    const timeoutMs = ownTimeout || gitTimeoutFor(args, GIT_TIMEOUT_MS);
     return new Promise((resolve) => {
       try {
         execImpl('git', args, { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...envOf(), ...extraEnv } },

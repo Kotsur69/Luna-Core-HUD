@@ -50,6 +50,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { gitTimeoutFor } = require('./gitTimeouts');
 const pack = require('./lunasworkPack');
 const { applyCards, REPRO_ACCEPTANCE } = require('./lunasworkCritic');
 const { runTag, MAX_DETAILS_CHARS, MAX_TEXT_CHARS } = require('./todorows');
@@ -138,7 +139,7 @@ const positiveMs = (v) => Number.isInteger(v) && v > 0;
  *   under load pass a longer one; execImpl: child_process.execFile compatible
  */
 function execGit(cwd, args, opts = {}) {
-  const timeoutMs = positiveMs(opts.timeoutMs) ? opts.timeoutMs : GIT_TIMEOUT_MS;
+  const timeoutMs = positiveMs(opts.timeoutMs) ? opts.timeoutMs : gitTimeoutFor(args, GIT_TIMEOUT_MS);
   const execImpl = typeof opts.execImpl === 'function' ? opts.execImpl : execFile;
   return new Promise((resolve) => {
     try {

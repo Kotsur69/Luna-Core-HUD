@@ -28,6 +28,7 @@ import { t, pulse } from './util.js';
 import { onLangChange, onPortsUpdate } from './bus.js';
 import { defineWidget } from './registry.js';
 import { beginListUpdate, endListUpdate } from './flip.js';
+import { watchFeed } from './feedwatch.js';
 
 // null = no scan has landed yet, so the static "scanning..." hint stays put.
 let lastPorts = null;
@@ -146,6 +147,9 @@ defineWidget({
       renderPorts();
     });
 
+    // Main scans only while the list is on screen, and at once when it comes back.
+    const offWatch = watchFeed('ports', els.list);
+
     // Button titles and the hidden-count line are dynamic strings.
     const offLang = onLangChange(renderPorts);
 
@@ -181,6 +185,7 @@ defineWidget({
     // to elements inside root, which the host removes with the subtree.
     return () => {
       offPorts();
+      offWatch();
       offLang();
       els = null;
     };

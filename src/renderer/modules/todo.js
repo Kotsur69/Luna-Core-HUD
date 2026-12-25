@@ -6,10 +6,8 @@
 // pointed at one repo are still there next time that project is active, and
 // switching to a different tab shows THAT project's list instead.
 //
-// `boundSessionId` names which session `items` currently reflects. It is set
-// on load (mount, or syncTodoProject() below) and read back by scheduleSave/
-// cleanup, so a save started before a tab switch still lands on the project
-// it was typed under, not whichever tab happens to be active 400ms later.
+// Loading and saving live in todoio.js: after a switch there is no list until
+// it loaded, and a save names the project the list was loaded from.
 //
 // The list operations are PURE and exported, so the interesting behaviour -
 // ordering, the cap, what "clear done" actually removes - is unit-testable
@@ -17,8 +15,7 @@
 //
 // State lives at module scope, not in the DOM, per the ports.js rule: a
 // remount must not lose unsaved edits. The save itself is debounced like the
-// scratchpad's; cleanup() and syncTodoProject() both flush a pending one
-// rather than dropping it or letting it land on the wrong project.
+// scratchpad's; cleanup() and syncTodoProject() both flush a pending one.
 // ============================================================================
 
 'use strict';
@@ -33,18 +30,16 @@ import { MAX_TEXT_CHARS, STEER_TAG, isCard, cardPrompt, editTodo, refinePrompt, 
 import {
   initTodoEdit, isEditing, toggleEdit, forgetEdit, pruneEdit, editForm, focusEditField, cardSection,
 } from './todoedit.js';
+import { createTodoIo } from './todoio.js';
 
 // The pure card helpers moved to todocards.js; re-exported so callers and
 // test/todo.test.js keep importing the whole widget API from one place.
 export { isCard, cardPrompt, editTodo, refinePrompt, hasTag, toggleTag };
 
-const SAVE_MS = 400;
-
 let els = null;
 let items = [];
-let saveTimer = null;
-// Which session's project `items` currently reflects - see header.
-let boundSessionId = null;
+// What todoio.js reports: null, 'loading', 'loadFailed' or 'saveFailed'.
+let ioStatus = null;
 // UI-only, never persisted: which items are click-expanded past their
 // truncated width right now. Keyed by `at` (creation timestamp) rather than
 // index so removing/toggling some OTHER item doesn't relabel a still-open
@@ -260,62 +255,32 @@ export function mergeExternal(local, disk, knownAts, isDirty) {
   return fresh.length ? [...current, ...fresh] : current;
 }
 
-// `at`s this widget has already seen on disk - see mergeExternal().
-let knownAts = new Set();
-
-function rememberAts(list) {
-  knownAts = new Set([...knownAts, ...list.map((item) => item.at)]);
-}
-
-/** Adopts a freshly loaded list for the bound session. */
-function adoptLoaded(list) {
-  items = Array.isArray(list) ? list : [];
-  knownAts = new Set(items.map((item) => item.at));
-}
-
-function scheduleSave() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    window.lunacore.saveTodos(items, boundSessionId).catch(() => {});
-    rememberAts(items);
-    saveTimer = null;
-  }, SAVE_MS);
-}
+const io = createTodoIo({
+  load: (sessionId) => window.lunacore.loadTodos(sessionId),
+  save: (list, sessionId, projectId) => window.lunacore.saveTodos(list, sessionId, projectId),
+  merge: mergeExternal,
+  getItems: () => items,
+  setItems: (next) => {
+    items = next;
+    render();
+  },
+  onStatus: (status) => {
+    ioStatus = status;
+    render();
+  },
+});
 
 /** Repaints after an outside change to the list (todo:changed). */
 function reloadExternal() {
-  if (!els) return;
-  const sessionId = boundSessionId;
-  window.lunacore
-    .getTodos(sessionId)
-    .then((list) => {
-      // Gone, or the widget moved to another tab's project meanwhile.
-      if (!els || sessionId !== boundSessionId) return;
-      const disk = Array.isArray(list) ? list : [];
-      const next = mergeExternal(items, disk, knownAts, saveTimer !== null);
-      rememberAts(disk);
-      if (next === items) return;
-      items = next;
-      render();
-    })
-    .catch(() => {});
-}
-
-/** Writes a pending edit NOW, under the project it was typed for. Called
- *  before switching projects (or unmounting) so a debounce in flight is
- *  never silently dropped, nor left to land on the WRONG project's list. */
-function flushPendingSave() {
-  if (!saveTimer) return;
-  clearTimeout(saveTimer);
-  saveTimer = null;
-  window.lunacore.saveTodos(items, boundSessionId).catch(() => {});
-  rememberAts(items);
+  if (els) io.external();
 }
 
 function commit(next) {
+  // No loaded list, nothing to change.
+  if (!io.canEdit()) return;
   items = next;
   render();
-  scheduleSave();
+  io.changed();
 }
 
 /**
@@ -325,18 +290,9 @@ function commit(next) {
  */
 export function syncTodoProject() {
   if (!els) return;
-  flushPendingSave();
   // An open form belongs to the previous project's list.
   forgetEdit();
-  boundSessionId = getActiveSessionId();
-  window.lunacore
-    .getTodos(boundSessionId)
-    .then((list) => {
-      if (!els) return;
-      adoptLoaded(list);
-      render();
-    })
-    .catch(() => {});
+  io.bind(getActiveSessionId());
 }
 
 /** One row's worth of vertical travel: its own height plus the flex gap the
@@ -828,8 +784,9 @@ function render() {
   // Open count, not total: a board of twelve where eleven are ticked is a
   // board with one thing left on it.
   els.count.textContent = items.length ? `${open}/${items.length}` : '';
-  els.empty.style.display = items.length ? 'none' : '';
-  els.empty.textContent = t('todo.empty');
+  const problem = ioStatus === 'loadFailed' || ioStatus === 'saveFailed';
+  els.empty.style.display = problem || (!items.length && io.canEdit()) ? '' : 'none';
+  els.empty.textContent = t(problem ? `todo.${ioStatus}` : 'todo.empty');
   els.clear.disabled = items.length === open;
   renderRows();
 }
@@ -864,6 +821,8 @@ defineWidget({
       // Without this the form would navigate the renderer away from index.html
       // and take the whole HUD (and every open PTY view) with it.
       event.preventDefault();
+      // Keep the typed text until there is a list to add it to.
+      if (!io.canEdit()) return;
       const next = addTodo(items, els.input.value);
       if (next !== items) {
         els.input.value = '';
@@ -889,27 +848,17 @@ defineWidget({
     // Cards written by Claude (intake MCP tools) land without a reload.
     const offExternal = window.lunacore.onTodoChanged(reloadExternal);
 
-    boundSessionId = getActiveSessionId();
-    window.lunacore
-      .getTodos(boundSessionId)
-      .then((list) => {
-        if (!els) return;
-        // Only adopt the stored list if nothing was typed while it loaded -
-        // otherwise a slow disk read would silently wipe a just-added item.
-        if (items.length === 0) adoptLoaded(list);
-        render();
-      })
-      .catch(() => {});
+    io.bind(getActiveSessionId());
 
     render();
 
     return () => {
-      flushPendingSave();
       // A gesture still in flight holds a captured pointer, and a release
       // still gliding holds a timer. Both have to go before the DOM does -
       // but the reorder itself is the user's, so it lands rather than dies.
       endDrag(true);
       flushSettle();
+      io.flush();
       forgetEdit();
       offLang();
       offOrchestra();

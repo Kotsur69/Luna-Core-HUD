@@ -1030,7 +1030,8 @@ test('resumeNow: a tool-down pause ends at once and the playtest is tried again'
   assert.ok(h.clock < START_CLOCK + TOOL_DOWN_WAIT_MS, 'the 30 minutes were not waited out');
   assert.equal(h.calls.playtest.length, 1, 'played without waiting the 30 minutes');
   assert.match(logText(h), /Mati skipped the toolDown wait/);
-  assert.equal(h.ended[0].toolDownPauses, 1, 'the pause still counts');
+  // The scored lap refilled the budget; the pause itself is in the log.
+  assert.equal(h.ended[0].toolDownPauses, 0);
 });
 
 test('resumeNow: a God Mode busy wait ends at once', async () => {
@@ -1583,7 +1584,7 @@ test('an environment failure (no compile) pauses with a notification, then plays
   const run = h.ended[0];
   assert.equal(run.history[0].score, 50);
   assert.equal(run.history[0].inconclusive, undefined);
-  assert.equal(run.toolDownPauses, 1);
+  assert.equal(run.toolDownPauses, 0, 'refilled by the scored lap');
 });
 
 test('missing-script warnings before the playtest\'s own actions: the app is stopped and the run pauses until a clean start', async () => {
@@ -1690,6 +1691,41 @@ test('a journey that breaks after an inconclusive iteration still rolls back to 
   assert.deepEqual([cp.rollbacks[0].iteration, cp.rollbacks[0].toIteration, cp.rollbacks[0].reason], [3, 1, 'coreJourneyBroken']);
 });
 
+test('a Playtester that timed out pauses the run and plays again instead of scoring 0', async () => {
+  const notices = [];
+  const h = harness({ deps: { onToolDown: [(_run, down) => notices.push(down)] } });
+  h.next.playtest.push({ ok: false, error: 'timeout' });
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  assert.deepEqual([h.ctl.status().phase, h.ctl.status().waitReason], ['playtesting', TOOL_DOWN_REASON]);
+  assert.equal(notices[0].environment, 'no-report');
+  assert.match(notices[0].detail, /timeout/);
+  assert.equal(h.calls.critic.length, 0, 'nothing is scored while the run waits');
+  await h.fire();
+  assert.equal(h.calls.playtest.length, 2);
+  assert.equal(h.ended[0].history[0].score, 50);
+});
+
+test('a playtest without a valid report never rolls back good work', async () => {
+  for (const [label, answer] of [
+    ['crashed', { ok: false, error: 'crashed' }],
+    ['bad output', { ok: false, error: 'badOutput' }],
+    ['ok without a report', { ok: true }],
+  ]) {
+    const cp = fakeCheckpoints();
+    const todos = Array.from({ length: 4 }, (_, i) => card(i + 1));
+    // Iteration 2's Critic would score 0.
+    const h = harness({ todos, scores: [60, 0], deps: { checkpoints: cp.dep } });
+    h.next.director.push(oneCardEach(h), oneCardEach(h), STOP_CARD);
+    h.next.playtest.push(DEFAULT, ...Array.from({ length: MAX_TOOL_DOWN_PAUSES + 1 }, () => answer));
+    await h.start();
+    assert.equal(await fireToolDownWaits(h), MAX_TOOL_DOWN_PAUSES, label);
+    assert.equal(cp.rollbacks.length, 0, label);
+    assert.deepEqual(h.ended[0].history.map((r) => r.score), [60, null], label);
+    assert.equal(h.ended[0].history[1].inconclusive.reason, 'no-report', label);
+  }
+});
+
 // ---- compile revert (src/lunasworkCompileRevert.js) ------------------------------------------
 
 const MERGE_HEAD = 'c'.repeat(40);
@@ -1766,7 +1802,7 @@ test('the replay still does not compile: one revert, then the pause as before', 
   await h.fire();
   assert.equal(cp.reverts.length, 1, 'no second revert in one iteration');
   assert.equal(h.calls.playtest.length, 1);
-  assert.equal(h.ended[0].toolDownPauses, 1);
+  assert.equal(h.ended[0].toolDownPauses, 0, 'refilled by the scored lap');
 });
 
 test('a compile error with no code merged this iteration, or an editor that stays busy, pauses as before', async () => {
@@ -1853,13 +1889,55 @@ test('the checkout is fast-forwarded after every build, before the app is launch
   h.next.critic.push(shipCritic());
   await h.start();
   assert.deepEqual(h.syncs, [{ repoPath: REPO, phase: 'building' }]);
-  // A failed fast-forward is logged; the run goes on.
-  const h2 = harness();
-  h2.sync = { ok: false, detail: 'no fast-forward: local changes' };
-  h2.next.critic.push(shipCritic());
-  await h2.start();
-  assert.equal(h2.ctl.status().verdict, 'ship');
-  assert.match(logText(h2), /checkout not updated: no fast-forward/);
+});
+
+// Was "a failed fast-forward is logged; the run goes on": going on launched,
+// tested and scored the OLD code, so a failed sync now pauses the run.
+test('a failed checkout sync pauses the run with a notification, never launches old code, and retries', async () => {
+  const notices = [];
+  const h = harness({ deps: { onToolDown: [(_run, down) => notices.push(down)] } });
+  h.sync = { ok: false, detail: 'no fast-forward: local changes' };
+  h.next.critic.push(shipCritic());
+  await h.start();
+  assert.deepEqual([h.ctl.status().phase, h.ctl.status().waitReason], ['launching', TOOL_DOWN_REASON]);
+  assert.equal(h.adapters.length, 0, 'nothing launched on the old code');
+  assert.equal(h.calls.playtest.length, 0);
+  assert.equal(notices[0].tool, 'checkout');
+  assert.match(logText(h), /checkout not updated: no fast-forward/);
+  assert.equal(restoreRun(h.stored).checkoutStale, 'sync', 'survives a restart');
+  h.sync = { ok: true };
+  await h.fire();
+  assert.equal(h.calls.playtest.length, 2, 'played after the sync, then the SHIP pass');
+  assert.equal(h.ctl.status().verdict, 'ship');
+});
+
+test('a checkout that stays stale past the pause ceiling stops the run', async () => {
+  const h = harness();
+  h.sync = { ok: false, detail: 'fetch failed' };
+  await h.start();
+  assert.equal(await fireToolDownWaits(h), MAX_TOOL_DOWN_PAUSES);
+  assert.deepEqual([h.ctl.status().verdict, h.ctl.status().stopReason], ['stop', 'checkoutNotUpdated']);
+  assert.equal(h.calls.playtest.length, 0);
+});
+
+test('a rollback asks the sync to put away only what became dirty during the run', async () => {
+  const cp = fakeCheckpoints();
+  const todos = Array.from({ length: 4 }, (_, i) => card(i + 1));
+  const asked = [];
+  const h = harness({
+    todos,
+    scores: [60, 30],
+    deps: {
+      checkpoints: cp.dep,
+      dirtyPaths: async () => ['mine.txt'],
+      syncCheckout: async (_repo, opts) => (asked.push(opts.putAway || null), { ok: true }),
+    },
+  });
+  h.next.director.push(oneCardEach(h), oneCardEach(h), STOP_CARD);
+  await h.start();
+  assert.equal(cp.rollbacks.length, 1);
+  assert.deepEqual(asked.map((a) => a && a.baseline), [null, null, ['mine.txt']]);
+  assert.match(asked[2].label, /lwtest1/);
 });
 
 test('a Unity run parks the editor around the checkout update and books the outcome', async () => {
@@ -3312,4 +3390,204 @@ test('B16 queue: start() takes no confirmation from its caller', async () => {
   const res = await h.ctl.start({ projectId: 'game' }, () => true);
   assert.equal(res.reason, 'declined');
   assert.equal(h.confirms.length, 1);
+});
+
+// ---- Stop cancels the build (nothing merges after a stop) --------------------------------
+
+/** A harness whose cancelBuild is recorded. */
+function cancelHarness(opts = {}) {
+  const cancelled = [];
+  const h = harness({
+    ...opts,
+    deps: {
+      cancelBuild: (o) => {
+        cancelled.push(o);
+        return true;
+      },
+      ...(opts.deps || {}),
+    },
+  });
+  h.cancelled = cancelled;
+  return h;
+}
+
+test('Stop during a running build cancels it', async () => {
+  const h = cancelHarness();
+  const build = deferred();
+  h.next.build.push((o) => {
+    o.onPlan('p1');
+    return build.promise;
+  });
+  await h.ctl.start({ projectId: 'game' });
+  await until(() => h.calls.build.length === 1);
+  h.ctl.stop();
+  assert.deepEqual(h.cancelled, [{ projectId: 'game', planId: 'p1' }]);
+  build.resolve({ ok: false, killed: true, error: 'stopped' });
+  await h.settle();
+  assert.equal(h.ctl.status().verdict, 'stop');
+});
+
+test('Stop while the build waits for a usage limit cancels it and reopens the ticked cards', async () => {
+  const h = cancelHarness();
+  h.next.build.push((o) => {
+    o.onPlan('p1');
+    h.todos = h.todos.map((t) => ({ ...t, done: true }));
+    return { ok: false, error: 'limit', resumeAt: START_CLOCK + HOUR, planId: 'p1' };
+  });
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, 'limit');
+  h.ctl.stop();
+  assert.equal(h.ctl.status().verdict, 'stop');
+  assert.deepEqual(h.cancelled, [{ projectId: 'game', planId: 'p1' }]);
+  assert.ok(h.todos.every((t) => !t.done), 'cards that never reached main are open again');
+});
+
+test('a run that ends on its own never cancels a build', async () => {
+  const h = cancelHarness();
+  h.next.director.push(DEFAULT, STOP_CARD);
+  await h.start();
+  assert.equal(h.ctl.status().verdict, 'stop');
+  assert.deepEqual(h.cancelled, []);
+});
+
+// ---- rollback stash: only once, never the user's hand edits ----------------------------
+
+/** A rollback whose first checkout sync fails; records what each sync was asked to put away. */
+function failedRollbackSync(extra = {}) {
+  const cp = fakeCheckpoints();
+  const todos = Array.from({ length: 4 }, (_, i) => card(i + 1));
+  const asked = [];
+  // The rollback's sync fails, and so does the loop's immediate retry: the run pauses.
+  let fails = 0;
+  const h = harness({
+    todos,
+    scores: [60, 30],
+    deps: {
+      checkpoints: cp.dep,
+      dirtyPaths: async () => ['mine.txt'],
+      syncCheckout: async (_repo, opts) => {
+        asked.push(opts.putAway || null);
+        if (opts.putAway && !asked.slice(0, -1).some(Boolean)) fails = 2;
+        if (fails) {
+          fails -= 1;
+          return { ok: false, detail: 'fetch failed' };
+        }
+        return { ok: true };
+      },
+      ...extra,
+    },
+  });
+  h.asked = asked;
+  h.next.director.push(oneCardEach(h), oneCardEach(h), STOP_CARD);
+  return h;
+}
+
+test('the retry of a failed rollback sync puts nothing away (the user may have edited meanwhile)', async () => {
+  const h = failedRollbackSync();
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, TOOL_DOWN_REASON);
+  await h.fire();
+  assert.equal(h.asked.filter(Boolean).length, 1, 'only the first attempt after the rollback');
+  assert.equal(h.ctl.status().verdict, 'stop');
+});
+
+test('a hand-back extends the baseline before it syncs; unreadable means nothing is ever put away', async () => {
+  for (const [second, expected] of [[['mine.txt', 'edit.txt'], ['mine.txt', 'edit.txt']], [null, null]]) {
+    const reads = [['mine.txt']];
+    const seen = [];
+    const h = harness({
+      deps: {
+        dirtyPaths: async () => (reads.length ? reads.shift() : second),
+        syncCheckout: async () => (seen.push(h.stored.dirtyAtStart), { ok: true }),
+        handback: { head: async () => 'a'.repeat(40), commits: async () => ({ ok: true, commits: [] }) },
+      },
+    });
+    const build = deferred();
+    h.next.build.push(() => build.promise);
+    h.next.director.push(DEFAULT, STOP_CARD);
+    await h.ctl.start({ projectId: 'game' });
+    await until(() => h.calls.build.length === 1);
+    h.ctl.handOver({ runId: h.ctl.status().runId });
+    build.resolve(doneBuild());
+    await h.settle();
+    for (let i = 0; i < 3 && h.ctl.status().phase !== 'handed'; i += 1) await h.settle();
+    assert.equal(h.ctl.status().phase, 'handed');
+    seen.length = 0;
+    await h.ctl.handBack({ runId: h.ctl.status().runId });
+    assert.deepEqual(seen[0], expected);
+    await h.settle();
+  }
+});
+
+// ---- pause budgets ----------------------------------------------------------------------
+
+test('a failed sync after six tool hiccups pauses instead of ending the run', async () => {
+  const h = harness({ stored: null });
+  let stale = false;
+  h.next.playtest.push(...Array.from({ length: MAX_TOOL_DOWN_PAUSES }, () => ({ ok: false, error: 'timeout' })));
+  h.next.director.push(DEFAULT, (o) => {
+    h.sync = { ok: false, detail: 'fetch failed' };
+    stale = true;
+    return STOP_CARD;
+  });
+  // The build of iteration 2 never runs; the sync fails after the first one.
+  h.next.build.push(doneBuild());
+  await h.start();
+  for (let i = 0; i < MAX_TOOL_DOWN_PAUSES - 1; i += 1) await h.fire();
+  assert.equal(h.stored.toolDownPauses, MAX_TOOL_DOWN_PAUSES);
+  await h.fire();
+  assert.ok(stale);
+  assert.equal(h.ended[0].toolDownPauses, 0, 'a scored playtest refills the general budget');
+});
+
+test('the checkout counts its own pauses: earlier tool pauses do not use them up', async () => {
+  const h = harness();
+  h.next.playtest.push({ ok: false, error: 'timeout' });
+  h.next.build.push(doneBuild());
+  await h.start();
+  assert.equal(h.stored.toolDownPauses, 1);
+  h.sync = { ok: false, detail: 'fetch failed' };
+  h.next.director.length = 0;
+  await h.fire();
+  assert.deepEqual([h.ctl.status().waitReason, h.stored.checkoutPauses, h.ctl.status().toolDownPauses], [TOOL_DOWN_REASON, 1, 0]);
+  h.sync = { ok: true };
+  h.next.director.push(STOP_CARD);
+  await h.fire();
+  assert.equal(h.ended[0].checkoutPauses, 0, 'refilled by a good sync');
+});
+
+test('Stop pressed while the stale checkout is retried runs no further step', async () => {
+  let release = null;
+  let n = 0;
+  const h = harness({
+    deps: {
+      syncCheckout: async () => {
+        n += 1;
+        // The build's sync and the loop's immediate retry fail: the run pauses.
+        if (n <= 2) return { ok: false, detail: 'fetch failed' };
+        await new Promise((resolve) => (release = resolve));
+        return { ok: true };
+      },
+    },
+  });
+  await h.start();
+  assert.equal(h.ctl.status().waitReason, TOOL_DOWN_REASON);
+  h.clock += RESUME_NOW_MIN_WAIT_MS;
+  h.ctl.resumeNow({ runId: h.ctl.status().runId });
+  await until(() => release !== null);
+  h.ctl.stop();
+  release();
+  await h.settle();
+  assert.equal(h.ctl.status().verdict, 'stop');
+  assert.equal(h.adapters.length, 0, 'nothing launched after the stop');
+});
+
+test('a dirty-path baseline too long to keep whole is stored as unknown, never cut', async () => {
+  const h = harness({ deps: { dirtyPaths: async () => ['mine.txt'] } });
+  h.next.director.push(STOP_CARD);
+  await h.start();
+  const kept = (dirtyAtStart) => restoreRun({ ...h.stored, dirtyAtStart }).dirtyAtStart;
+  assert.deepEqual(kept(['a', 'b']), ['a', 'b']);
+  assert.equal(kept(Array.from({ length: 2001 }, (_, i) => `f${i}`)), null);
+  assert.equal(kept(['a', 'x'.repeat(5000)]), null);
 });

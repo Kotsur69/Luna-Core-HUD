@@ -1,23 +1,34 @@
 // ============================================================================
-// LunaCore phone - pair a host (REMOTE_HOST_PLAN H1, "Passkey + session key")
+// LunaCore phone - pair a host by its QR code
 // ----------------------------------------------------------------------------
-// Mati types the host's machine name (the host's tray and pairing hint show
-// it; hosts already online are suggested), taps Pair, approves the passkey
-// with Face ID and compares the 6-digit code here with the one on the host's
-// screen. The host stores the key only once confirmed there (hostpair.js).
+// Scan the code on the PC's screen, tap once for Face ID, click Confirm on the
+// PC. The code carries the PC's name and a one-time secret (hostpair.js
+// pairByCode), so nothing is typed or compared. A code opened with the phone's
+// own camera app lands here too, with the scan already done. Without a camera
+// the 6-digit way is folded below (paircode.js).
 // ============================================================================
 
-import { h } from '../dom.js';
+import { h, icon, ICONS } from '../dom.js';
 import { t, tf } from '../i18n.js';
-import { pairWithHost, HOST_RE } from '../hostpair.js';
+import { pairByCode, readPairLink } from '../hostpair.js';
+import { takePairLink } from '../pairlink.js';
+import { startScan } from '../scan.js';
+import { codeForm } from './paircode.js';
 
-const LABEL = 'iPhone';
-const MAX_SUGGESTIONS = 16;
+/** What the PC calls this phone while it asks. */
+function deviceLabel(ua = navigator.userAgent) {
+  if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  return /Android/.test(ua) ? 'Android' : 'iPhone';
+}
 
-/** Machine names from `host` snapshot rows (raw, untrusted). */
-function knownHosts(rows) {
-  const names = (Array.isArray(rows) ? rows : []).map((r) => r && r.machine).filter((m) => typeof m === 'string' && HOST_RE.test(m));
-  return [...new Set(names)].slice(0, MAX_SUGGESTIONS);
+/** iOS Safari in a tab, not the app from the home screen. */
+const inIosBrowser = () => (/iPhone|iPod/.test(navigator.userAgent) || deviceLabel() === 'iPad') && navigator.standalone !== true && !matchMedia('(display-mode: standalone)').matches;
+
+/** The message for a failed passkey or a failed request. */
+function failText(err) {
+  const reason = err && err.message;
+  if (reason === 'pair-unsupported') return t('pairUnsupported');
+  return t(err && err.name === 'NotAllowedError' ? 'pairCancelled' : 'pairFailed');
 }
 
 /**
@@ -26,82 +37,118 @@ function knownHosts(rows) {
  * @returns {{refresh: () => Promise<void>}}
  */
 export function mountPair(main, { cloud, toast }) {
-  let busy = false;
-  let cancelled = false;
-  const list = h('datalist', { id: 'pair-hosts' });
-  const input = h('input', { class: 'field', id: 'pair-host', type: 'text', list: 'pair-hosts', maxlength: '63', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', required: true });
-  const status = h('p', { class: 'hint', role: 'status' });
-  const code = h('p', { class: 'big-sm num', hidden: true, 'aria-live': 'polite' });
-  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, t('pairStart'));
+  let gone = false;
+  let stopScan = () => {};
+  const label = deviceLabel();
+  const stage = h('section', { class: 'card pair-stage', 'aria-live': 'polite' });
+  const show = (...nodes) => stage.replaceChildren(...nodes.filter(Boolean));
+  const title = (text) => h('h2', { class: 'pair-title' }, text);
 
-  const say = (text, bad = false) => {
-    status.textContent = text;
-    status.classList.toggle('is-bad', bad);
-  };
+  // ---- the stages, in order ----
 
-  const form = h(
-    'form',
-    { class: 'card stack-sm' },
-    h('h2', { class: 'section-title' }, t('pairTitle')),
-    h('p', { class: 'hint' }, t('pairIntro')),
-    h('label', { class: 'label', for: 'pair-host' }, t('pairHost')),
-    input,
-    list,
-    submit,
-    code,
-    status,
-  );
+  function start(problem = '') {
+    show(
+      title(t('pairTitle')),
+      problem ? h('p', { class: 'banner is-bad', role: 'alert' }, problem) : null,
+      h('ol', { class: 'pair-steps' }, h('li', {}, t('pairStep1')), h('li', {}, t('pairStep2')), h('li', {}, t('pairStep3'))),
+      h('button', { class: 'btn btn-primary pair-go', type: 'button', onclick: scan }, icon(ICONS.scan), t(problem ? 'pairScanAgain' : 'pairScan')),
+    );
+  }
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (busy) return;
-    const host = input.value.trim();
-    if (!HOST_RE.test(host)) return say(t('pairBadHost'), true);
-    busy = true;
-    submit.disabled = true;
-    code.hidden = true;
-    say(t('pairWaitHost'));
+  async function scan() {
+    const video = h('video', { class: 'pair-video', muted: true, playsinline: true, 'aria-label': t('pairCamera') });
+    video.muted = true; // iOS plays inline without a tap only when the property is set
+    const hint = h('p', { class: 'hint' }, t('pairAim'));
+    let found = null;
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      stopScan();
+      start();
+    };
+    show(title(t('pairScan')), h('div', { class: 'pair-view' }, video, h('span', { class: 'pair-frame', 'aria-hidden': 'true' })), hint, h('button', { class: 'btn btn-ghost', type: 'button', onclick: cancel }, t('cancel')));
     try {
-      const result = await pairWithHost({
-        cloud,
-        host,
-        label: LABEL,
-        isCancelled: () => cancelled,
-        onCode: (c) => {
-          code.textContent = `${c.slice(0, 3)} ${c.slice(3)}`;
-          code.hidden = false;
-          say(tf('pairCompare', { host }));
+      const stop = await startScan(video, {
+        onText: (text) => {
+          const link = readPairLink(text);
+          if (!link) hint.textContent = t('pairNotACode');
+          else found = link;
+          return Boolean(link);
+        },
+        onStop: () => {
+          if (cancelled || gone) return;
+          if (found) offer(found);
+          else start();
         },
       });
-      if (result === 'confirmed') {
-        say(tf('pairDone', { host }));
-        toast(tf('pairDone', { host }));
-      } else {
-        code.hidden = true;
-        say(t(result === 'rejected' ? 'pairRejected' : 'pairTimeout'), true);
-      }
+      stopScan = stop;
+      // Cancelled or left while the camera was still asking for permission.
+      if (cancelled || gone) stop();
     } catch (err) {
-      code.hidden = true;
-      const reason = err && err.message;
-      say(t(reason === 'pair-unsupported' ? 'pairUnsupported' : err && err.name === 'NotAllowedError' ? 'pairCancelled' : 'pairFailed'), true);
-    } finally {
-      busy = false;
-      submit.disabled = false;
+      if (cancelled || gone) return;
+      start(t(err && err.name === 'NotAllowedError' ? 'pairCameraDenied' : 'pairCameraFailed'));
     }
-  });
+  }
 
-  main.replaceChildren(h('div', { class: 'stack' }, form));
-  // Leaving the page (a fresh mount replaces this node) stops the polling.
-  new MutationObserver((_m, obs) => {
-    if (!main.isConnected) {
-      cancelled = true;
-      obs.disconnect();
+  /**
+   * The code is read. A tap is needed here: iOS makes a passkey only right after one.
+   * `opened`: the phone's camera app opened the link, on iOS always in Safari,
+   * whose storage the home-screen app does not share.
+   */
+  function offer(link, opened = false) {
+    if (link.origin !== location.origin) return start(tf('pairOtherSite', { site: link.origin.replace('https://', '') }));
+    const go = h('button', { class: 'btn btn-primary pair-go', type: 'button', onclick: () => pair(link) }, icon(ICONS.key), t('pairWithFaceId'));
+    show(title(link.host), h('p', { class: 'hint' }, t('pairFound')), opened && inIosBrowser() ? h('p', { class: 'hint is-warn' }, t('pairInApp')) : null, go, h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => start() }, t('cancel')));
+    go.focus({ preventScroll: true });
+  }
+
+  async function pair({ host, secret }) {
+    show(title(host), h('p', { class: 'pair-wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), t('pairMakingKey')));
+    try {
+      const result = await pairByCode({
+        cloud,
+        host,
+        secret,
+        label,
+        isCancelled: () => gone,
+        onCode: (c) =>
+          show(
+            title(host),
+            h('p', { class: 'pair-wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), t('pairConfirmThere')),
+            h('p', { class: 'pair-digits num' }, `${c.slice(0, 3)} ${c.slice(3)}`),
+          ),
+      });
+      if (gone) return;
+      if (result === 'confirmed') return paired(host);
+      start(t(result === 'rejected' ? 'pairRejected' : 'pairTimeout'));
+    } catch (err) {
+      if (!gone) start(failText(err));
     }
+  }
+
+  function paired(host) {
+    toast(tf('pairDone', { host }));
+    show(h('span', { class: 'pair-ok', 'aria-hidden': 'true' }, icon(ICONS.check)), title(tf('pairDone', { host })), h('p', { class: 'hint' }, t('pairDoneHint')), h('a', { class: 'btn btn-primary pair-go', href: '#host' }, t('pairOpenHost')));
+  }
+
+  // ---- mount ----
+
+  const byCode = codeForm({ cloud, label, isGone: () => gone, onPaired: paired, failText });
+  main.replaceChildren(h('div', { class: 'stack' }, stage, byCode.el));
+  const link = takePairLink();
+  if (link) offer(link, true);
+  else start();
+
+  // Leaving the page (a fresh mount replaces this node) stops the camera and the polling.
+  new MutationObserver((_m, obs) => {
+    if (main.isConnected) return;
+    gone = true;
+    stopScan();
+    obs.disconnect();
   }).observe(document.body, { childList: true, subtree: true });
 
   async function refresh() {
-    const rows = await cloud.snapshots('host').catch(() => cloud.cachedSnapshots('host'));
-    list.replaceChildren(...knownHosts(rows).map((m) => h('option', { value: m })));
+    byCode.setHosts(await cloud.snapshots('host').catch(() => cloud.cachedSnapshots('host')));
   }
 
   return { refresh };

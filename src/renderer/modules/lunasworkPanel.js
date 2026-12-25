@@ -251,6 +251,8 @@ export function waitLine(s, timeOf = clock) {
   // A tool or its environment is down (src/lunasworkToolGuard.js): not a usage limit.
   if (s.waitReason === 'toolDown') {
     const d = s.toolDown;
+    // Not a tool: the project folder could not be updated to main.
+    if (d && d.tool === 'checkout') return { key: 'lw.run.checkoutStale', vars: { count: d.count, max: d.max, time } };
     if (d) return { key: 'lw.run.toolDown', vars: { tool: d.tool, count: d.count, max: d.max, time } };
     return { key: 'lw.run.toolDownPlain', vars: { time } };
   }

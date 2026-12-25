@@ -544,3 +544,20 @@ test('Kill after Pause for shutdown ends the interruption', async () => {
   assert.equal(s.orch.kill(), true);
   assert.equal(s.orch.view().interrupted, null);
 });
+
+// ---- Luna's Work Stop (halt): a restored plan never resumes afterwards ----------
+
+test('halt: a restored, not yet resumed plan drops its countdown and stays killed', async () => {
+  const s = setup({ stored: storedRun([storedPkg('a', { transcriptId: UUID_A })]) });
+  assert.ok(s.orch.view().interrupted, 'countdown armed');
+  assert.equal(s.orch.halt({ planId: 'someone-elses' }), false);
+  assert.ok(s.orch.view().interrupted, "another plan id leaves Mati's plan alone");
+
+  assert.equal(s.orch.halt({ planId: 'plan-1' }), true);
+  assert.equal(s.orch.view().interrupted, null);
+  assert.equal(s.orch.view().killed, true);
+  assert.equal(s.log.saved.killed, true, 'saved: no countdown after another restart');
+  s.advance(r.RESUME_COUNTDOWN_MS + 60_000);
+  await s.flush();
+  assert.equal(s.log.sessions.length, 0, 'nothing resumed');
+});

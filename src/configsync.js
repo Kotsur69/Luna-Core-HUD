@@ -14,13 +14,20 @@
 //                        tombstones, fresh = the local file is missing, so the
 //                        last snapshot is ignored (a lost file is not "all
 //                        deleted"); throws when the local file is unreadable
+//                        lost? / broken? = the file is gone, or was saved
+//                        over while broken (safefile.brokenCopies); baseOnly?
+//                        = keys that come from a shipped file: see
+//                        recoveryStamps()
 //                        isDefault?(k, v): on a first sync, a unit that is
 //                        still the store's untouched default is stamped 0,
 //                        so any real peer version or delete beats it
 //   resolve?(merged, local)  the units to keep (default: the merge as is)
+//   combine?(k, mine, theirs)  after a loss only: one value out of both for a
+//                        unit that holds a whole list, or null
 //   write(units, local)  store them
 //
-// State: config-sync.local.json = {v:1, providers: {<name>: {snap, u, gone}}}.
+// State: config-sync.local.json = {v:1, providers: {<name>: {snap, u, gone,
+// broken?}}}.
 // A provider that fails to read or write is skipped this round; the others go on.
 // ============================================================================
 
@@ -65,11 +72,34 @@ function firstSyncDefaults(stamped, local) {
   return low.length ? { ...stamped, u: { ...stamped.u, ...Object.fromEntries(low) } } : stamped;
 }
 /**
+ * Stamps for a file that lost entries (gone, or saved over while broken).
+ * Nothing missing from it becomes a tombstone, so the peers give it back.
+ * Unchanged units keep their old stamp and changed ones get `local.base`, as
+ * usual. Only removals the provider records itself (`local.gone`) still sync.
+ */
+function recoveryStamps(local, meta, now) {
+  const { snap, u } = stamp(local.units, meta, now, local.base);
+  // A shipped entry is not the user's edit: stamp 0, so a removal still beats it.
+  for (const k of local.baseOnly || []) if (k in u) u[k] = 0;
+  return { snap, u, gone: { ...meta.gone, ...local.gone } };
+}
+
+/** A whole-list unit keeps the peers' entries next to what was added since the loss. */
+function recoverLists(provider, local, peers) {
+  if (!provider.combine) return local.units;
+  return local.units.map(([k, v]) => {
+    const theirs = peers.flatMap((p) => p.units.filter((x) => x.k === k)).sort((a, b) => b.u - a.u)[0];
+    return [k, (theirs && provider.combine(k, v, theirs.v)) || v];
+  });
+}
+
+/**
  * Whether the server would take the unit. One refused row fails its whole
  * push batch on every retry, so a too-long key or too-big value stays local.
  */
 const pushable = (k, v) => k.length <= MAX_KEY && Buffer.byteLength(JSON.stringify(v), 'utf8') <= MAX_DOC_BYTES;
 
+/** The last sync's snapshots; none when the file is missing or torn. A locked file throws: skip the pass. */
 function readMetas(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -79,8 +109,9 @@ function readMetas(file) {
       if (isPlainObject(m) && [m.snap, m.u, m.gone].every(isPlainObject)) out[name] = m;
     }
     return out;
-  } catch {
-    return {};
+  } catch (err) {
+    if (err instanceof SyntaxError || (err && err.code === 'ENOENT')) return {};
+    throw err;
   }
 }
 
@@ -127,12 +158,22 @@ function createConfigSync({ providers, metaFile, now = Date.now, extraPeers = ()
         console.error(`[configsync] ${provider.name}: local data unreadable, skipped:`, err && (err.code || err.message));
         continue;
       }
-      const prev = local.fresh ? null : metas[provider.name];
-      const stamped = firstSyncDefaults(
-        firstSyncStamps(stamp(local.units, prev || { ...emptyMeta(), gone: local.gone || {} }, t, prev ? t : local.base), prev ? null : local, t),
-        prev ? null : local,
-      );
-      const merged = merge(local.units, stamped, cloud.map((p) => peerFor(provider, p, t)), t);
+      const last = metas[provider.name];
+      const prev = local.fresh ? null : last;
+      const seen = (last && last.broken) || [];
+      // No copy left: keep what was remembered, so nothing counts as new twice.
+      const broken = local.broken && local.broken.length ? local.broken : seen;
+      // Settles in one pass: the copies are remembered and the new snapshot holds only what is there.
+      const lost = Boolean(prev) && (Boolean(local.lost) || broken.some((c) => !seen.includes(c)));
+      const peers = cloud.map((p) => peerFor(provider, p, t));
+      const units0 = lost ? recoverLists(provider, local, peers) : local.units;
+      const stamped = lost
+        ? recoveryStamps({ ...local, units: units0 }, prev, t)
+        : firstSyncDefaults(
+            firstSyncStamps(stamp(local.units, prev || { ...emptyMeta(), gone: local.gone || {} }, t, prev ? t : local.base), prev ? null : local, t),
+            prev ? null : local,
+          );
+      const merged = merge(units0, stamped, peers, t);
       const final = provider.resolve ? provider.resolve(merged.units, local) : merged.units;
       if (!sameUnits(final, local.units)) {
         // Write before publishing: a failed local write must not advertise the merge.
@@ -145,7 +186,8 @@ function createConfigSync({ providers, metaFile, now = Date.now, extraPeers = ()
         changed.push(provider.name);
       }
       const u = Object.fromEntries(final.map(([k]) => [k, merged.u[k] ?? t]));
-      metas[provider.name] = { snap: Object.fromEntries(final.map(([k, v]) => [k, fingerprint(v)])), u, gone: merged.gone };
+      const snap = Object.fromEntries(final.map(([k, v]) => [k, fingerprint(v)]));
+      metas[provider.name] = { snap, u, gone: merged.gone, ...(broken.length ? { broken } : {}) };
       for (const [k, v] of final) {
         if (pushable(k, v)) units.push({ k, v, u: u[k] });
         else console.error(`[configsync] ${provider.name}: ${k.slice(0, 60)} too big for the cloud, kept local`);

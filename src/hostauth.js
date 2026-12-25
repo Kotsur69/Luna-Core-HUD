@@ -221,7 +221,8 @@ function parseGrantEnvelope(envelope) {
   };
 }
 
-function checkClientData(raw, expectedChallenge, origin) {
+/** Checks what the browser signed; returns the paired site it was signed on. */
+function checkClientData(raw, expectedChallenge, sites) {
   let cd;
   try {
     cd = JSON.parse(raw.toString('utf8'));
@@ -230,8 +231,10 @@ function checkClientData(raw, expectedChallenge, origin) {
   }
   if (!isObject(cd) || typeof cd.challenge !== 'string') throw new Refusal(REASONS.GRANT_CLIENT_DATA_MALFORMED);
   if (cd.type !== 'webauthn.get') throw new Refusal(REASONS.GRANT_WRONG_TYPE);
-  if (cd.origin !== origin || cd.crossOrigin === true) throw new Refusal(REASONS.GRANT_WRONG_ORIGIN);
+  const site = sites.find((s) => s.origin === cd.origin);
+  if (!site || cd.crossOrigin === true) throw new Refusal(REASONS.GRANT_WRONG_ORIGIN);
   if (cd.challenge.replace(/=+$/, '') !== expectedChallenge) throw new Refusal(REASONS.GRANT_CHALLENGE_MISMATCH);
+  return site;
 }
 
 function checkAuthData(authData, rpIdHash) {
@@ -243,6 +246,28 @@ function checkAuthData(authData, rpIdHash) {
   return authData.readUInt32BE(33);
 }
 
+/**
+ * Where this host's phones may sign: the PWA address saved in the Setup Center
+ * first (someone's own deployment), then the public one. A passkey is bound to
+ * the domain that made it, so a second site opens nothing for the first.
+ * @param {string|null} [pwaUrl]
+ * @returns {{rpId: string, origin: string, url: string}[]}
+ */
+function phoneSites(pwaUrl = null) {
+  const sites = [];
+  for (const raw of [pwaUrl, `https://${DEFAULT_RP_ID}`]) {
+    let url;
+    try {
+      url = new URL(raw);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || sites.some((s) => s.origin === url.origin)) continue;
+    sites.push({ rpId: url.hostname, origin: url.origin, url: `${url.origin}${url.pathname}` });
+  }
+  return sites;
+}
+
 // ---- the gate -------------------------------------------------------------------
 
 /**
@@ -250,13 +275,13 @@ function checkAuthData(authData, rpIdHash) {
  * @param {string} opts.host       this machine's name; grants and commands must name it
  * @param {string} opts.keysPath   host-keys.local.json (paired passkeys)
  * @param {string} opts.noncesPath host-nonces.local.json (seen command nonces)
- * @param {string} [opts.rpId]     the passkey relying party (the phone's domain)
- * @param {string} [opts.origin]   the phone's origin, as clientDataJSON reports it
+ * @param {{rpId: string, origin: string}[]} [opts.sites]  where the phone app may live:
+ *   the passkey relying party and the origin clientDataJSON reports (phoneSites())
  * @param {() => number} [opts.now]
  * @param {(...args: string[]) => void} [opts.log]
  */
-function createHostAuth({ host, keysPath, noncesPath, rpId = DEFAULT_RP_ID, origin = `https://${rpId}`, now = Date.now, log = console.warn }) {
-  const rpIdHash = sha256(rpId);
+function createHostAuth({ host, keysPath, noncesPath, sites = phoneSites(), now = Date.now, log = console.warn }) {
+  const known = sites.map((s) => ({ origin: s.origin, rpIdHash: sha256(s.rpId) }));
   const nonceStore = createNonceStore(noncesPath, now);
   /** sha256(envelope) -> {grant, sessionKey}: grants verified in this run. */
   const grants = new Map();
@@ -311,8 +336,8 @@ function createHostAuth({ host, keysPath, noncesPath, rpId = DEFAULT_RP_ID, orig
     if (!passkey) throw new Refusal(REASONS.GRANT_KEYS_UNREADABLE);
 
     const challenge = sha256(canon.canonicalGrant(grant)).toString('base64url');
-    checkClientData(parsed.clientDataJSON, challenge, origin);
-    const signCount = checkAuthData(parsed.authData, rpIdHash);
+    const site = checkClientData(parsed.clientDataJSON, challenge, known);
+    const signCount = checkAuthData(parsed.authData, site.rpIdHash);
 
     const signed = Buffer.concat([parsed.authData, sha256(parsed.clientDataJSON)]);
     if (!crypto.verify('sha256', signed, passkey, parsed.signature)) throw new Refusal(REASONS.GRANT_BAD_SIGNATURE);
@@ -392,4 +417,4 @@ function createHostAuth({ host, keysPath, noncesPath, rpId = DEFAULT_RP_ID, orig
   return { verifyGrant, verifyCommand, forgetGrants };
 }
 
-module.exports = { createHostAuth, REASONS, DEFAULT_RP_ID };
+module.exports = { createHostAuth, phoneSites, REASONS, DEFAULT_RP_ID };

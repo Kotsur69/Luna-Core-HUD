@@ -73,9 +73,15 @@ const errText = (err) => (err instanceof Error ? err.message : String(err));
  * @param {{tool?:string, role?:string, environment?:string, detail?:string}} down
  * @returns {string}
  */
-function toolDownNotice(down) {
+function toolDownNotice(down, lang) {
   const d = isObj(down) ? down : {};
   const tool = typeof d.tool === 'string' && d.tool ? d.tool : 'a tool';
+  if (tool === 'checkout') {
+    const why = typeof d.detail === 'string' && d.detail ? ` (${d.detail.slice(0, 120)})` : '';
+    return lang === 'pl'
+      ? `Nie udalo sie zaktualizowac folderu projektu${why}. Nic nie rusza na starym kodzie. Run czeka i sprobuje ponownie.`
+      : `The project checkout could not be updated${why}. Nothing runs on old code. The run waits and tries again later.`;
+  }
   if (typeof d.environment === 'string' && d.environment) {
     const detail = typeof d.detail === 'string' && d.detail ? `: ${d.detail.slice(0, 120)}` : '';
     return `Playtest inconclusive - the ${tool} environment is not ready (${d.environment}${detail}). No score, no rollback. The run waits and tries again later.`;
@@ -95,6 +101,8 @@ function cleanGuardFields(raw) {
     spend: normalizeSpend(r.spend),
     spendCapped: [...new Set((Array.isArray(r.spendCapped) ? r.spendCapped : []).filter((t) => PAID_TOOLS.includes(t)))],
     toolDownPauses: Number.isInteger(r.toolDownPauses) && r.toolDownPauses > 0 ? Math.min(r.toolDownPauses, MAX_TOOL_DOWN_PAUSES) : 0,
+    // Failed checkout syncs in a row, counted apart from the tools.
+    checkoutPauses: Number.isInteger(r.checkoutPauses) && r.checkoutPauses > 0 ? Math.min(r.checkoutPauses, MAX_TOOL_DOWN_PAUSES) : 0,
     // The tool of the latest pause, for the panel's "unity not ready" line.
     toolDownTool: typeof r.toolDownTool === 'string' && TOOL_NAME_RE.test(r.toolDownTool) ? r.toolDownTool : null,
     assets: (Array.isArray(r.assets) ? r.assets : []).map(cleanAssetEntry).filter(Boolean).slice(-MAX_ASSET_ENTRIES),
@@ -228,15 +236,28 @@ function createToolGuard(ctx) {
     return pause(down, role, `${name} environment not ready (${env.reason}: ${detail.slice(0, 150)}) - playtest inconclusive`, `${name} environment still not ready`);
   }
 
+  /**
+   * The project checkout could not be fast-forwarded to main: same pause, cap
+   * and notification. Past the cap false: the caller stops the run.
+   * @param {string} detail git's reason
+   * @returns {boolean} true when the run now waits
+   */
+  function checkoutDown(detail) {
+    if (!ctx.run()) return false;
+    const text = String(detail || 'failed').slice(0, 300);
+    const what = `the project checkout is not on main's latest commit (${text.slice(0, 150)}) - nothing runs on old code`;
+    return pause({ tool: 'checkout', detail: text }, 'sync', what, 'checkout still not updated', 'checkoutPauses');
+  }
+
   /** The shared tool-down pause: counted, logged, announced, then armWait. */
-  function pause(down, role, what, still) {
+  function pause(down, role, what, still, counter = 'toolDownPauses') {
     const run = ctx.run();
-    const pauses = cleanGuardFields(run).toolDownPauses;
+    const pauses = cleanGuardFields(run)[counter];
     if (pauses >= MAX_TOOL_DOWN_PAUSES) {
       ctx.logEvent(`${role}: ${still} after ${pauses} pauses - no more waiting, the usual failure path takes over`);
       return false;
     }
-    ctx.update({ toolDownPauses: pauses + 1, toolDownTool: TOOL_NAME_RE.test(down.tool) ? down.tool : null });
+    ctx.update({ [counter]: pauses + 1, toolDownTool: TOOL_NAME_RE.test(down.tool) ? down.tool : null });
     const minutes = Math.round(TOOL_DOWN_WAIT_MS / 60000);
     ctx.logEvent(`${role}: ${what} - the run pauses ${minutes} min instead of retrying (${pauses + 1} of ${MAX_TOOL_DOWN_PAUSES})`);
     for (const fn of hooks) {
@@ -250,7 +271,10 @@ function createToolGuard(ctx) {
     return true;
   }
 
-  return { recordSpend, recordAsset, cappedTools, recordJudgeVerdict, judgeVerdicts, higgsfieldResults, toolDown, environmentDown, toolDownOf };
+  return {
+    recordSpend, recordAsset, cappedTools, recordJudgeVerdict, judgeVerdicts, higgsfieldResults,
+    toolDown, environmentDown, checkoutDown, toolDownOf,
+  };
 }
 
 module.exports = { TOOL_DOWN_WAIT_MS, TOOL_DOWN_REASON, MAX_TOOL_DOWN_PAUSES, MAX_ASSET_ENTRIES, cleanGuardFields, createToolGuard, toolDownNotice };

@@ -114,6 +114,7 @@ const STOP_REASONS = {
   updatesNotPaused: 'Windows Update could not be paused and Mati chose to stop',
   rollbackFailed: 'a rollback failed and Mati chose to stop',
   harnessLoop: 'the loop drifted into playtest-harness work and Mati chose to stop',
+  checkoutNotUpdated: 'the project checkout could not be updated to main',
 };
 // Stop reasons that leave work for Mati (the others were his own choice).
 const STOP_NEEDS = {
@@ -122,6 +123,7 @@ const STOP_NEEDS = {
   projectMissing: "The project's folder is gone - check the project in LunaCore.",
   noProfile: "Set the project profile in Luna's Work settings, then start again.",
   godModeKilled: 'God Mode was killed mid-build - check its board, then start again.',
+  checkoutNotUpdated: "The project folder could not be fast-forwarded to main - read the run log, clear what is in the way, then start again.",
   lowDisk: "Free some space on the project's drive, then start again.",
   updatesNotPaused: 'Start LunaCore as administrator (or pause Windows Update by hand), then start again.',
 };

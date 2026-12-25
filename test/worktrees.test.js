@@ -227,7 +227,7 @@ test('worktreePathFor sits beside the repo, namespaced by repo name', () => {
   assert.equal(branchFor('x'), 'luna/x');
 });
 
-test('copyEnvFiles copies only missing top-level .env files', () => {
+test('copyEnvFiles copies only missing top-level .env files that git ignores', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luna-env-'));
   const from = path.join(tmp, 'from');
   const to = path.join(tmp, 'to');
@@ -239,8 +239,13 @@ test('copyEnvFiles copies only missing top-level .env files', () => {
   fs.writeFileSync(path.join(to, '.env.example'), 'tracked');
   fs.writeFileSync(path.join(from, '.envrc'), 'no');
   fs.writeFileSync(path.join(from, 'README.md'), 'no');
+  execFileSync('git', ['init', '-q', to]);
+  fs.writeFileSync(path.join(to, '.gitignore'), '.env\n.env.local\n');
+  fs.writeFileSync(path.join(from, '.env.uncovered'), 'C=3');
 
-  assert.equal(copyEnvFiles(from, to), 2);
+  assert.deepEqual(await copyEnvFiles(from, to), { copied: 2, skipped: ['.env.uncovered'] });
+  fs.rmSync(path.join(to, '.git'), { recursive: true, force: true });
+  fs.rmSync(path.join(to, '.gitignore'));
   assert.deepEqual(fs.readdirSync(to).sort(), ['.env', '.env.example', '.env.local']);
   assert.equal(fs.readFileSync(path.join(to, '.env.example'), 'utf8'), 'tracked');
   fs.rmSync(tmp, { recursive: true, force: true });

@@ -696,3 +696,82 @@ test('asset-prep packages get the asset kit even when a custom builder kit lacks
   orchestra.settle({ planId: 'p1', integration: { state: 'done' } });
   await building;
 });
+
+// ---- Stop: cancel() ends the God Mode run so nothing merges afterwards ----------------
+
+/** fakeOrchestra with a view of its one plan and halt() recorded. */
+function haltable(overrides = {}) {
+  const state = { view: null, halted: [] };
+  const s = setup({
+    view: () => state.view,
+    halt: (projectId, planId) => {
+      state.halted.push([projectId, planId]);
+      return true;
+    },
+    ...overrides,
+  });
+  return { ...s, state };
+}
+
+const planView = (extra = {}) => ({ id: 'p1', projectId: 'game', settled: false, killed: false, packages: [], ...extra });
+
+test('cancel: a running build halts its God Mode run', async () => {
+  const { builder, orchestra, state } = haltable();
+  const building = builder.build(buildOpts());
+  await tick();
+  state.view = planView();
+  assert.equal(builder.cancel({ projectId: 'game', planId: null }), true);
+  assert.deepEqual(state.halted, [['game', 'p1']]);
+  orchestra.settle({ planId: 'p1', killed: true, integration: { state: 'idle' }, plan: { packages: [] } });
+  assert.equal((await building).killed, true);
+});
+
+test('cancel: a build parked on a usage limit halts the run and is forgotten', async () => {
+  const { builder, state } = haltable();
+  const building = builder.build(buildOpts());
+  await tick();
+  state.view = planView({ waitingUntil: Date.now() + 60_000 });
+  builder.onChange(state.view, 'game');
+  assert.equal((await building).error, 'limit');
+  assert.equal(builder.isBuilding(), true, 'parked');
+  assert.equal(builder.cancel({ projectId: 'game', planId: 'p1' }), true);
+  assert.deepEqual(state.halted, [['game', 'p1']]);
+  assert.equal(builder.isBuilding(), false);
+});
+
+test('cancel: while the planner still runs, nothing is launched afterwards', async () => {
+  let planned;
+  const { builder, orchestra, state } = haltable({
+    makePlan: () => new Promise((resolve) => (planned = resolve)),
+  });
+  const building = builder.build(buildOpts());
+  await tick();
+  builder.cancel({ projectId: 'game', planId: null });
+  planned({ ok: true, plan: { id: 'p1', errors: [] } });
+  const res = await building;
+  assert.deepEqual([res.ok, res.killed], [false, true]);
+  assert.equal(orchestra.calls.launch.length, 0);
+  assert.deepEqual(state.halted, []);
+});
+
+test('cancel: after a restart the recorded plan is halted; a finished or foreign plan is left alone', () => {
+  const { builder, state } = haltable();
+  state.view = planView();
+  assert.equal(builder.cancel({ projectId: 'game', planId: 'p1' }), true);
+  assert.equal(builder.cancel({ projectId: 'game', planId: 'other' }), false);
+  assert.equal(builder.cancel({ projectId: 'game', planId: null }), false);
+  assert.deepEqual(state.halted, [['game', 'p1']]);
+});
+
+test("cancel: a restarted build that is still planning halts the run's recorded plan", async () => {
+  let planned;
+  const { builder, state } = haltable({ makePlan: () => new Promise((resolve) => (planned = resolve)) });
+  const building = builder.build(buildOpts({ resumePlanId: 'p1', ownPlanIds: ['p1'] }));
+  await tick();
+  // The restored plan God Mode holds, with its resume countdown.
+  state.view = planView();
+  builder.cancel({ projectId: 'game', planId: 'p1' });
+  assert.deepEqual(state.halted, [['game', 'p1']]);
+  planned({ ok: false, error: 'busy' });
+  assert.equal((await building).killed, true);
+});

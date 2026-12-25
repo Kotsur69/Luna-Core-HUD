@@ -17,6 +17,7 @@
 'use strict';
 
 const { runGit, firstLine, gitError } = require('./worktrees');
+const { stageAllButEnv } = require('./orchestraEnvGuard');
 const { parseVerifyOutput } = require('./orchestraVerifyDetail');
 const { FIXUP_ID } = require('./orchestraFixup');
 
@@ -122,8 +123,11 @@ async function gitSteps(root, steps, execImpl) {
 async function commitFix(root, mergeSha, pkgId, execImpl) {
   const onTop = await runGit(root, ['merge-base', '--is-ancestor', mergeSha, 'HEAD'], execImpl);
   if (!onTop.ok) return { ok: false, detail: 'the fix-up moved HEAD off the merge' };
-  const staged = await gitSteps(root, [['reset', '--soft', mergeSha], ['add', '-A']], execImpl);
-  if (!staged.ok) return staged;
+  const reset = await gitSteps(root, [['reset', '--soft', mergeSha]], execImpl);
+  if (!reset.ok) return reset;
+  // Env files the main branch does not track stay out of this commit too.
+  const staged = await stageAllButEnv(root, mergeSha, execImpl);
+  if (!staged.ok) return { ok: false, detail: gitError(staged.stderr) || 'git add failed' };
   // --no-renames: a test moved out of test/ counts as deleted, not renamed.
   const deleted = await runGit(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=D', mergeSha], execImpl);
   if (!deleted.ok) return { ok: false, detail: gitError(deleted.stderr) || 'git diff failed' };

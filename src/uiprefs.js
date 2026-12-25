@@ -27,6 +27,7 @@
 
 const fs = require('fs');
 const paths = require('./paths');
+const { saveJson } = require('./safefile');
 const { isMacPlatform } = require('./platform');
 const { EFFORTS, isEffort } = require('./efforts');
 const { CLAUDE_MODELS, AGY_MODEL } = require('./claudeModels');
@@ -755,7 +756,8 @@ function clampModifierPrefs(raw) {
 }
 
 /** Reads UI preferences; a missing or corrupt file falls back to DEFAULTS. */
-function readUiPrefs() {
+/** @param {{strict?: boolean}} [opts] strict (for a write): a locked file throws. */
+function readUiPrefs({ strict = false } = {}) {
   try {
     const obj = JSON.parse(fs.readFileSync(file(), 'utf8'));
     return {
@@ -886,7 +888,8 @@ function readUiPrefs() {
       ...clampTermPrefs(obj),
       ...clampModifierPrefs(obj),
     };
-  } catch {
+  } catch (err) {
+    if (strict && !(err instanceof SyntaxError || (err && err.code === 'ENOENT'))) throw err;
     return { ...DEFAULTS, usageVisibility: cleanUsageVisibility(null) };
   }
 }
@@ -906,7 +909,7 @@ function readUiPrefs() {
  */
 function writeUiPrefs(partial) {
   try {
-    const next = readUiPrefs();
+    const next = readUiPrefs({ strict: true });
     if (partial && typeof partial.theme === 'string' && partial.theme) next.theme = partial.theme;
     if (partial && LANGS.includes(partial.lang)) next.lang = partial.lang;
     if (partial && 'effectsStrength' in partial) {
@@ -1120,7 +1123,7 @@ function writeUiPrefs(partial) {
     }
     Object.assign(next, clampModifierPrefs(mergedMods));
     paths.ensureUserDir();
-    fs.writeFileSync(file(), JSON.stringify(next, null, 2) + '\n', 'utf8');
+    saveJson(file(), next);
     return next;
   } catch {
     return null;

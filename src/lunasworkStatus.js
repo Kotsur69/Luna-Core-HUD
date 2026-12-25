@@ -149,7 +149,8 @@ const TOOL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
  * max and the tool, or null when there were none or main sends no max.
  */
 function toolDownOf(raw) {
-  const count = raw.toolDownPauses;
+  // A stale project checkout counts its own pauses.
+  const count = raw.toolDownTool === 'checkout' ? raw.checkoutPauses : raw.toolDownPauses;
   const max = raw.maxToolDownPauses;
   if (!Number.isInteger(count) || count < 1 || !Number.isInteger(max) || max < 1) return null;
   const tool = typeof raw.toolDownTool === 'string' && TOOL_NAME_RE.test(raw.toolDownTool) ? raw.toolDownTool : 'app';

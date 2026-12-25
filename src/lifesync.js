@@ -19,8 +19,9 @@
 // - Merge per unit: newest `u` wins (edits). A delete is a tombstone that beats
 //   every version older than it; an edit made after it wins.
 // - First sync on a PC: its units are stamped with the budget file's mtime,
-//   or 0 when there is no file - a fresh PC's default categories (plan 0)
-//   can never beat the real budget on another PC.
+//   or 0 when there is no file. Untouched default units (income 0, default
+//   categories) are stamped 0 either way, so they never beat the real budget
+//   on another PC. A torn meta file stamps everything 0.
 // - A missing local file is never read as "everything was deleted": the PC
 //   starts over as fresh and gets the budget back from its peers. An
 //   unreadable one (AV / sync lock) aborts the sync before anything is written.
@@ -36,6 +37,8 @@ const store = require('./lifebudget');
 const { toUnits, fromUnits, validPeer } = require('./lifebudgetunits');
 const { fingerprint } = require('./todosync');
 const { MACHINE_RE } = require('./missionledgersync');
+const { defaults } = require('./lifebudgetrows');
+const { writeAtomic } = require('./safefile');
 
 const VERSION = 1;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -97,15 +100,29 @@ function merge(local, meta, peers, now) {
   };
 }
 
-/** The previous sync's snapshot, or null on a first sync. */
+/**
+ * The previous sync's snapshot. saved is null on a first sync (no file) and
+ * when the file is torn; a locked file throws, so the pass is skipped.
+ * @returns {{saved: object|null, torn: boolean}}
+ */
 function readMeta(file) {
+  let data;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!data || data.v !== VERSION || ![data.snap, data.u, data.gone].every(isPlainObject)) return null;
-    return { snap: data.snap, u: data.u, gone: data.gone };
-  } catch {
-    return null;
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { saved: null, torn: false };
+    if (err instanceof SyntaxError) return { saved: null, torn: true };
+    throw err;
   }
+  if (!data || data.v !== VERSION || ![data.snap, data.u, data.gone].every(isPlainObject)) return { saved: null, torn: true };
+  return { saved: { snap: data.snap, u: data.u, gone: data.gone }, torn: false };
+}
+
+/** On a first sync, units the user never touched get stamp 0 (as configsync.firstSyncDefaults). */
+function firstSyncDefaults(stamped, units) {
+  const untouched = new Map(toUnits(defaults()).map(([k, v]) => [k, fingerprint(v)]));
+  const low = units.filter(([k, v]) => untouched.get(k) === fingerprint(v)).map(([k]) => [k, 0]);
+  return { ...stamped, u: { ...stamped.u, ...Object.fromEntries(low) } };
 }
 
 /**
@@ -131,10 +148,12 @@ function createLifeSync({ machine, metaFile, budgetFile, now = Date.now, extraPe
     // Rows a damaged file lost would go out as deletions to every PC. Wait for
     // the next real write, which keeps a .bak and rewrites the file whole.
     if (local.suspect) throw new Error('suspect local budget');
-    const saved = local.exists ? readMeta(metaFile) : null;
-    const base = !local.exists ? 0 : saved ? t : Math.floor(Math.min(local.mtimeMs, t));
+    const { saved, torn } = local.exists ? readMeta(metaFile) : { saved: null, torn: false };
+    // A torn meta file says nothing about which units are new: 0, not the mtime.
+    const base = !local.exists || torn ? 0 : saved ? t : Math.floor(Math.min(local.mtimeMs, t));
     const localUnits = toUnits(local.budget);
-    const stamped = stamp(localUnits, saved || emptyMeta(), t, base);
+    const diffed = stamp(localUnits, saved || emptyMeta(), t, base);
+    const stamped = saved ? diffed : firstSyncDefaults(diffed, localUnits);
     // The cloud rows include this PC's own, so they restore a lost file too.
     const peers = cloud.map((p) => validPeer(p, t));
     const merged = merge(localUnits, stamped, peers, t);
@@ -146,7 +165,7 @@ function createLifeSync({ machine, metaFile, budgetFile, now = Date.now, extraPe
     if (changed) store.replaceBudget(budget, budgetFile);
     const u = Object.fromEntries(finalUnits.map(([k]) => [k, merged.u[k] ?? t]));
     const snap = Object.fromEntries(finalUnits.map(([k, v]) => [k, fingerprint(v)]));
-    fs.writeFileSync(metaFile, JSON.stringify({ v: VERSION, snap, u, gone: merged.gone }) + '\n', 'utf8');
+    writeAtomic(metaFile, JSON.stringify({ v: VERSION, snap, u, gone: merged.gone }) + '\n');
     const units = finalUnits.map(([k, v]) => ({ k, v, u: u[k] }));
     onPublish({ units, gone: merged.gone });
     return changed;

@@ -32,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { runGit, firstLine, gitError, slugify, branchFor } = require('./worktrees');
+const { unresolvableConflicts } = require('./orchestraConflictKinds');
 const { runVerify } = require('./orchestraFinish');
 const { checkCwd } = require('./projects');
 const { shouldSkipEntry } = require('./repoWalkSkip');
@@ -337,7 +338,9 @@ async function ignoredPaths(root, files, execImpl) {
  * Merges one branch into the integration worktree, with the resolver on a
  * conflict. A conflict on an ignored path (a machine-local cache an older
  * branch still tracks, e.g. .impeccable/hook.cache.json) is settled by
- * dropping that path from the index - it never reaches the resolver.
+ * dropping that path from the index - it never reaches the resolver. A binary
+ * or modify/delete conflict on any other path fails the merge
+ * (orchestraConflictKinds.js).
  * Leaves the worktree clean either way (aborts on failure).
  */
 async function mergeOne(root, branch, deps) {
@@ -359,6 +362,16 @@ async function mergeOne(root, branch, deps) {
       await runGit(root, ['merge', '--abort'], execImpl);
       return { ok: false, stage: 'conflict', detail: firstLine(dropped.stderr) || ignored.join(', '), files };
     }
+  }
+  // Binary / modify-delete conflicts have no markers to check: abort, so the
+  // package branch and both versions survive.
+  const stuck = await unresolvableConflicts(root, ignored, execImpl);
+  if (!stuck || stuck.length) {
+    await runGit(root, ['merge', '--abort'], execImpl);
+    const detail = stuck ? stuck.map((s) => `${s.file} (${s.why})`).join(', ') : 'could not read the unmerged entries';
+    // The files that block come first: the list is capped.
+    const blocking = stuck ? stuck.map((s) => s.file) : [];
+    return { ok: false, stage: 'conflict', detail, files: [...new Set([...blocking, ...files])].slice(0, 10) };
   }
   const rest = conflicted.filter((f) => !ignored.includes(f));
   const resolved = rest.length ? await resolve({ cwd: root, branch, files: rest }) : { ok: true };

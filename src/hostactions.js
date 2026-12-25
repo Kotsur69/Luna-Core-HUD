@@ -98,7 +98,8 @@ function createHostActions(deps) {
     if (deps.folderExists(r.url)) return { status: 'refused: folder exists' };
     const res = await deps.cloneRepo(r.url);
     if (res.status !== 'cloned' || !res.dir) return { status: res.status === 'skipped: folder exists' ? 'refused: folder exists' : res.status };
-    deps.addProject({ path: res.dir, remote: r.url });
+    // null = the project list is locked and was not written.
+    if (deps.addProject({ path: res.dir, remote: r.url }) === null) return { status: 'cloned, not added: project list busy' };
     if (deps.onProjectsChanged) deps.onProjectsChanged();
     return { status: 'cloned', name: r.name };
   }

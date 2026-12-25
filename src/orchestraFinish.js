@@ -33,6 +33,7 @@ const { exec } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { runGit, firstLine } = require('./worktrees');
+const { stageAllButEnv, committedEnvFiles, envRefusal } = require('./orchestraEnvGuard');
 const { checkCwd } = require('./projects');
 const { killTree } = require('./procTree');
 const secrets = require('./pushSecrets');
@@ -312,8 +313,10 @@ async function finishPackage(pkg, deps = {}) {
   const status = await runGit(pkg.root, ['status', '--porcelain'], execImpl);
   if (!status.ok) return { ok: false, stage: 'commit', detail: firstLine(status.stderr) };
   if (status.stdout.trim()) {
-    const add = await runGit(pkg.root, ['add', '-A'], execImpl);
-    const commit = add.ok ? await runGit(pkg.root, ['commit', '-m', `chore: luna wip ${pkg.id}`], execImpl) : add;
+    // Env files the main branch does not track: never committed (orchestraEnvGuard.js).
+    const add = await stageAllButEnv(pkg.root, pkg.baseSha, execImpl);
+    if (!add.ok) return { ok: false, stage: 'commit', detail: firstLine(add.stderr) };
+    const commit = add.staged ? await runGit(pkg.root, ['commit', '-m', `chore: luna wip ${pkg.id}`], execImpl) : add;
     if (!commit.ok) return { ok: false, stage: 'commit', detail: firstLine(commit.stderr) };
   }
 
@@ -324,9 +327,16 @@ async function finishPackage(pkg, deps = {}) {
     }
   }
 
+  const env = await committedEnvFiles(pkg, execImpl);
+  if (!env.ok) return { ok: false, stage: 'commit', detail: env.detail };
+  if (env.files.length) return { ok: false, stage: 'commit', detail: envRefusal(env, pkg.root) };
+
   // Before verify: no 14 min test run for a push that cannot succeed.
   const blocked = await prePushBlock(pkg, execImpl);
   if (blocked) return blocked;
+
+  // Stopped by Luna's Work (orchestra.js halt): the branch stays local.
+  const stopped = () => typeof deps.stopped === 'function' && deps.stopped();
 
   // Full ref name: a branch value can never be read as a push option.
   const pushBranch = () => runGit(pkg.root, ['push', '-u', 'origin', `refs/heads/${pkg.branch}`], execImpl);
@@ -340,13 +350,15 @@ async function finishPackage(pkg, deps = {}) {
       const failed = verifyFailure(pkg, verified);
       // Free runs (orchestraFree.js) save the work on their own branch even
       // when verify fails; the worker is still asked to fix it.
-      if (pkg.pushOnVerifyFail) {
+      if (pkg.pushOnVerifyFail && !stopped()) {
         const saved = await pushBranch();
         return { ...failed, pushed: saved.ok };
       }
       return failed;
     }
   }
+
+  if (stopped()) return { ok: false, stage: 'verifyCancelled', detail: 'the run was stopped before the push' };
 
   // An A/B variant (orchestraVariants.js) stops here: verified, not pushed.
   // Only the critic's pick is pushed, by its group package.

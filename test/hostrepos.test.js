@@ -204,7 +204,7 @@ test('host:default: --make-default writes the unit; the provider syncs it', () =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-hostdefault-'));
   const file = path.join(dir, 'host-default.local.json');
   const provider = createHostDefaultProvider(file);
-  assert.deepEqual(provider.read(Date.now()), { units: [], base: 0 });
+  assert.deepEqual(provider.read(Date.now()), { units: [], base: 0, lost: true });
   writeDefault(file, 'MAC-1');
   assert.equal(readDefault(file), 'MAC-1');
   const local = provider.read(Date.now());

@@ -321,13 +321,14 @@ function createWorktreePool(deps = {}) {
     if (entry.branch && entry.branch !== targetBranch) {
       await deleteWarmBranch(repoPath, entry.branch, runExec);
     }
-    const envCopied = deps.copyEnvFiles(entry.repoRoot, entry.root, runFs);
+    const env = (await deps.copyEnvFiles(entry.repoRoot, entry.root, runFs, runExec)) || {};
     return {
       ok: true,
       cwd: entry.cwd,
       root: entry.root,
       branch: targetBranch,
-      envCopied,
+      envCopied: env.copied || 0,
+      ...(env.skipped && env.skipped.length ? { envSkipped: env.skipped } : {}),
       fromPool: true,
       ...(entry.nodeModulesLinked ? { nodeModulesLinked: true } : {}),
     };

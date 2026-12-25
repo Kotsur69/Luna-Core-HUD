@@ -6,14 +6,15 @@
 // (term.write / term.focus / term.reset / term.cols) never care which tab is on
 // screen, and switching tabs silently redirects them somewhere else.
 //
-// `Terminal` and `FitAddon` are UMD globals from the xterm <script> tags in
-// index.html, which run before this module graph.
+// `Terminal`, `FitAddon` and `WebglAddon` are UMD globals from the xterm
+// <script> tags in index.html, which run before this module graph.
 // ============================================================================
 
 'use strict';
 
 import { userKeystroke } from './keysynth.js';
 import { mountFileLinks } from './termlinks.js';
+import { createGlPanes, hasFastWebgl } from './termgl.js';
 
 const DEFAULT_FONT_WIN = 'Cascadia Code, Consolas, "Courier New", monospace';
 const DEFAULT_FONT_MAC = 'SF Mono, Menlo, Monaco, "Courier New", monospace';
@@ -137,6 +138,17 @@ const termsBySession = new Map();
 
 let activeSessionId = null;
 
+// The pane on screen is drawn with WebGL where the GPU and the ground allow it
+// (termgl.js, syncGlPanes() below).
+const glPanes = createGlPanes({
+  createAddon: () => (typeof WebglAddon === 'undefined' ? null : new WebglAddon.WebglAddon()),
+  isFast: () => hasFastWebgl(document),
+  onFallback: () => fitAndResize(),
+});
+if (typeof document !== 'undefined' && document.fonts) {
+  document.fonts.addEventListener('loadingdone', () => glPanes.redrawGlyphs());
+}
+
 // Last xterm palette handed over by a theme. New tabs must get it immediately,
 // otherwise they would be born in the default cyberpunk despite another theme.
 let currentTermTheme = null;
@@ -220,6 +232,27 @@ function applyOpacityToAllTabs() {
   for (const s of termsBySession.values()) {
     s.term.options.theme = { ...s.term.options.theme, background };
   }
+  if (syncGlPanes()) fitAndResize();
+}
+
+/** Whether nothing shows through the terminal: an opaque theme, the opacity slider at 100. */
+function isGroundOpaque() {
+  return themeTermAlphaPct() >= 100 && currentTermOpacity >= 100 && hexToRgb(currentBgHex()) !== null;
+}
+
+/**
+ * WebGL for the visible pane if its ground is opaque, the DOM renderer for the rest.
+ * @returns {boolean} whether the visible pane changed renderer and needs fitting again
+ */
+function syncGlPanes() {
+  const opaque = isGroundOpaque();
+  let changed = false;
+  for (const [id, s] of termsBySession) {
+    const visible = id === activeSessionId;
+    const switched = visible && opaque ? glPanes.attach(s) : glPanes.detach(s);
+    if (visible && switched) changed = true;
+  }
+  return changed;
 }
 
 /**
@@ -536,9 +569,14 @@ export function ensureTerm(sessionId) {
   return s;
 }
 
-/** Shows one pane; the others keep running (and keep their scrollback). */
+/**
+ * Shows the active session's pane; the others keep running (and keep their
+ * scrollback). Callers follow up with fitAndResize(): the renderer it switches to may
+ * measure a cell differently.
+ */
 export function showPane(sessionId) {
   for (const [id, s] of termsBySession) s.el.classList.toggle('is-active', id === sessionId);
+  syncGlPanes();
 }
 
 /** Tears down terminals whose session no longer exists. */
@@ -546,6 +584,7 @@ export function pruneTerms(liveIds) {
   for (const [id, s] of [...termsBySession]) {
     if (liveIds.has(id)) continue;
     if (s.linkDisposer) s.linkDisposer.dispose();
+    glPanes.detach(s); // first: it hands the terminal back to the DOM renderer
     s.term.dispose();
     s.el.remove();
     termsBySession.delete(id);

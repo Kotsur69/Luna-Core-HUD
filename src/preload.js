@@ -278,6 +278,10 @@ contextBridge.exposeInMainWorld('lunacore', {
    *  reason is 'notRepo' | 'noCommits' | 'noSession' | 'outside' | 'gitFailed' | null. */
   getFileDiff: (sessionId, file) => ipcRenderer.invoke('files:diff', { sessionId, file }),
 
+  /** Tells main which system feeds are on screen: the full list, out of 'ports', 'gpu'
+   *  and 'media'. Main samples only those (src/feedgate.js). */
+  watchFeeds: (names) => ipcRenderer.send('feeds:watch', names),
+
   // --- 7B: localhost port tracker ---
   /** List of listening ports: [{ port, procId, name }]. */
   onPorts: (callback) => {
@@ -826,8 +830,10 @@ contextBridge.exposeInMainWorld('lunacore', {
   // --- Pin-board todos (one list per project) ---
   /** Fetches the named (or active) tab's project list: [{text, done, at}]. */
   getTodos: (sessionId) => ipcRenderer.invoke('todo:read', sessionId),
-  /** Writes that project's whole list; Promise<boolean>. */
-  saveTodos: (list, sessionId) => ipcRenderer.invoke('todo:write', list, sessionId),
+  /** The same list with its project, for the widget: {projectId, items}. */
+  loadTodos: (sessionId) => ipcRenderer.invoke('todo:load', sessionId),
+  /** Writes the whole list of the project it was loaded from; Promise<boolean>. */
+  saveTodos: (list, sessionId, projectId) => ipcRenderer.invoke('todo:write', list, sessionId, projectId),
   /** A list was changed from outside the widget (Claude via the intake MCP
    *  tools): ({ projectId }). Returns an unsubscribe function. */
   onTodoChanged: (cb) => {

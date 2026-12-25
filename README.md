@@ -1198,7 +1198,8 @@ Luna-Core-HUD/
 │   ├── hostdefault.js     # `--make-default` -> the synced `host:default` unit
 │   ├── hostsnapshot.js    # `host` heartbeat snapshot writer + reader (shared)
 │   ├── hostcanon.js       # canonical JSON of grants, commands, pairing (shared, signed bytes)
-│   ├── hostpairing.js     # commit-reveal passkey pairing -> host-keys.local.json
+│   ├── hostpairing.js     # passkey pairing (QR proof, or 6 digits) -> host-keys.local.json
+│   ├── hostpairwindow.js  # the window with the QR code
 │   ├── hostauth.js        # the gate: passkey grant + session-key command signatures, nonces
 │   ├── hostcommands.js    # host_commands loop: claim, verify, run, finish
 │   ├── hostactions.js     # news.scan, git.fetchAll, repo.clone handlers
@@ -1268,7 +1269,8 @@ Luna-Core-HUD/
 │   ├── public/push-sw.js  # service worker that shows Web Push notifications
 │   └── src/
 │       ├── hostkey.js     # non-extractable session key, passkey grant, signs commands
-│       ├── hostpair.js    # phone side of the pairing (passkey + commit-reveal)
+│       ├── hostpair.js    # phone side of the pairing (passkey + QR proof, or 6 digits)
+│       ├── scan.js        # the QR scanner (camera frames -> text)
 │       ├── hostsend.js    # sends one signed command and waits for its result
 │       ├── hostmodel.js   # pure helpers of the Host page
 │       ├── push.js        # PushManager subscription -> push_subscriptions
@@ -2104,19 +2106,30 @@ projects it lacks. The log is `host.log` in the app's logs folder.
 
 ### Pairing a phone
 
-1. On the host: the pairing window is open on first run, or tray → **Pair a
-   phone** (open for 10 minutes).
-2. On the phone: menu → **Pair a host**, type the host's machine name (the
-   tray and the hint dialog show it), tap Pair and approve the new passkey
-   with Face ID.
-3. Both screens show a 6-digit code. Confirm on the host **only if the codes
-   match**. The key is stored in `config/host-keys.local.json` on that host
-   only and never read from the cloud again.
+1. On the host: a window with a QR code opens on first run, or from Settings →
+   **Host mode** → **Pair a phone**, or the tray (open for 10 minutes).
+2. On the phone: menu → **Pair a host** → **Scan the code**, then approve the
+   new passkey with Face ID.
+3. Both screens show the same 6 digits. Click **Confirm** on the host. The key
+   is stored in `config/host-keys.local.json` on that host only and never read
+   from the cloud again. Other digits, or none, on your phone: **Reject**.
 
-The exchange is commit-reveal, so a stolen cloud session can't grind a key
-whose code matches yours. Pair once per host. After that, Face ID once per
-12 h signs a session key that lives non-extractable on the phone; every
-command is signed with it and expires in 2 minutes.
+The code holds a one-time secret that never crosses the cloud: it is renewed
+while it is shown, works once and runs out after 3 minutes. The phone's request
+carries an HMAC of it, so a stolen cloud session can't put a request of its own
+in front of you, and the host's answer carries one too. The digits are for the
+case that someone photographed the code: both sides commit to a random number
+before they see the other's, so nobody can work towards your digits. Two phones
+using one code are both refused.
+
+**No camera?** Click the link under the QR code, type the host's machine name on
+the phone (**Pair a host** → **No camera**) and compare the 6 digits both
+screens show. Confirm **only if they match**.
+
+Pair once per host. After that, Face ID once per 12 h signs a session key that
+lives non-extractable on the phone; every command is signed with it and expires
+in 2 minutes. If you host the phone app yourself, save its address in the Setup
+Center: passkeys are bound to that domain.
 
 **Forget all phones** (tray) removes every paired key at once: live phone
 sessions stop being accepted immediately and every phone has to pair again.

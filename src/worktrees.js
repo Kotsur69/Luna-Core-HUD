@@ -47,6 +47,7 @@ const path = require('path');
 const { plainFs } = require('./plainFs');
 const { execFile, exec } = require('child_process');
 const { withGitSlot, forgetPooledReads, laneOf, isShareable } = require('./gitpool');
+const { gitTimeoutFor } = require('./gitTimeouts');
 const { createVerifySemaphore, sharedVerifySemaphore, DEFAULT_VERIFY_CONCURRENCY } = require('./verifySemaphore');
 const {
   checkMainNodeModules,
@@ -208,7 +209,8 @@ function exitCode(err) {
  *   withSlot: the limiter to hold a slot of (tests inject their own pool's)
  */
 function runGit(cwd, args, execImpl = execFile, opts = {}) {
-  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : GIT_TIMEOUT_MS;
+  // Commands that move data get minutes (src/gitTimeouts.js): killed early they stop halfway.
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : gitTimeoutFor(args, GIT_TIMEOUT_MS);
   const withSlot = typeof opts.withSlot === 'function' ? opts.withSlot : withGitSlot;
   const write = !isShareable(args);
   // A write here must not let a poller share a read answered before it.
@@ -264,30 +266,39 @@ function gitDetail(res) {
 }
 
 /**
- * Copies top-level `.env*` files the worktree does not already have (git
- * gave it every tracked one, e.g. `.env.example`).
- * @returns {number} how many were copied
+ * Copies the top-level `.env*` files the worktree does not already have (git
+ * gave it every tracked one, e.g. `.env.example`) - but only those git ignores
+ * there: any other copy could be committed by a worker's `git add -A` and
+ * pushed. info/exclude is shared with the user's repository, so it is not
+ * written to; an uncovered file is left out and reported.
+ * @returns {Promise<{copied:number, skipped:string[]}>}
  */
-function copyEnvFiles(fromDir, toDir, fsImpl = fs) {
-  let copied = 0;
+async function copyEnvFiles(fromDir, toDir, fsImpl = fs, execImpl = execFile) {
   let entries = [];
   try {
     entries = fsImpl.readdirSync(fromDir, { withFileTypes: true });
   } catch {
-    return 0;
+    return { copied: 0, skipped: [] };
   }
-  for (const entry of entries) {
-    if (!entry.isFile() || !ENV_FILE_RE.test(entry.name)) continue;
-    const target = path.join(toDir, entry.name);
-    if (fsImpl.existsSync(target)) continue;
+  const names = entries
+    .filter((e) => e.isFile() && ENV_FILE_RE.test(e.name) && !fsImpl.existsSync(path.join(toDir, e.name)))
+    .map((e) => e.name);
+  if (!names.length) return { copied: 0, skipped: [] };
+  // Exit 1 = none is ignored; any failure copies nothing.
+  const check = await runGit(toDir, ['check-ignore', '--', ...names], execImpl);
+  const ignored = new Set(check.ok ? check.stdout.split(/\r?\n/).map((l) => l.trim()) : []);
+  let copied = 0;
+  for (const name of names.filter((n) => ignored.has(n))) {
     try {
-      fsImpl.copyFileSync(path.join(fromDir, entry.name), target);
+      fsImpl.copyFileSync(path.join(fromDir, name), path.join(toDir, name));
       copied += 1;
     } catch {
       /* one unreadable file must not fail the whole tab */
     }
   }
-  return copied;
+  const skipped = names.filter((n) => !ignored.has(n));
+  if (skipped.length) console.warn(`[worktrees] not copied into ${toDir} (git does not ignore them): ${skipped.join(', ')}`);
+  return { copied, skipped };
 }
 
 /**
@@ -382,13 +393,22 @@ async function addWorktree(repoPath, name, deps = {}) {
     nodeModulesLinked = true;
   }
 
-  const envCopied = copyEnvFiles(root, target, fsImpl);
+  const env = await copyEnvFiles(root, target, fsImpl, execImpl);
 
   const rel = path.relative(root, path.resolve(repoPath));
   const sub = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(target, rel) : target;
   const cwd = fsImpl.existsSync(sub) ? sub : target;
 
-  return { ok: true, cwd, root: target, branch, envCopied, ...(nodeModulesLinked ? { nodeModulesLinked: true } : {}) };
+  return {
+    ok: true,
+    cwd,
+    root: target,
+    branch,
+    envCopied: env.copied,
+    // Not ignored by git: left out (see copyEnvFiles).
+    ...(env.skipped.length ? { envSkipped: env.skipped } : {}),
+    ...(nodeModulesLinked ? { nodeModulesLinked: true } : {}),
+  };
 }
 
 /**
@@ -934,6 +954,7 @@ function createWorktreePool(opts = {}) {
 }
 
 module.exports = {
+  ENV_FILE_RE,
   removeWorktree,
   unlinkDependencyLinks,
   headFailureReason,
