@@ -1501,7 +1501,8 @@ const intakeServer = new IntakeServer({
     const session = sessions.get(sessionId);
     if (!session) return null;
     return {
-      read: () => readTodos(session.projectId),
+      // strict: an unreadable file fails the tool call instead of listing nothing.
+      read: () => readTodos(session.projectId, { strict: true }),
       write: (list) => {
         const ok = writeTodos(session.projectId, list);
         // The widget repaints from disk (merging any unsaved local edit).
@@ -3984,7 +3985,7 @@ function registerIpc() {
     // The HUD panel: lunaswork:event pushes, steer cards and the evidence folder.
     send,
     todos: {
-      read: readTodos,
+      read: (id) => readTodos(id, { strict: true }),
       write: writeTodos,
       changed: (projectId) => {
         send('todo:changed', { projectId });
@@ -4082,7 +4083,7 @@ function registerIpc() {
     todoProjects: () => projects,
     memoryProjectOf: (folder) => projectFromRepoKey(memoryRepoKeys.resolve(folder).key),
     todos: {
-      read: readTodos,
+      read: (id) => readTodos(id, { strict: true }),
       write: writeTodos,
       changed: (projectId) => {
         send('todo:changed', { projectId });
@@ -4545,11 +4546,23 @@ function registerIpc() {
     const session = resolveSession(sessionId);
     // Opening a list also pulls the other PCs' changes (todo:changed repaints).
     if (todoSync) todoSync.soon();
-    return readTodos(session ? session.projectId : null);
+    // strict: rejecting keeps the widget's list; an empty answer would clear it.
+    return readTodos(session ? session.projectId : null, { strict: true });
   });
-  ipcMain.handle('todo:write', (_event, list, sessionId) => {
+  // The widget's read: the list with the project it belongs to, so the save names it.
+  ipcMain.handle('todo:load', (_event, sessionId) => {
     const session = resolveSession(sessionId);
-    const ok = writeTodos(session ? session.projectId : null, list);
+    if (todoSync) todoSync.soon();
+    const projectId = (session && session.projectId) || null;
+    return { projectId, items: readTodos(projectId, { strict: true }) };
+  });
+  ipcMain.handle('todo:write', (_event, list, sessionId, projectId) => {
+    const session = resolveSession(sessionId);
+    const current = (session && session.projectId) || null;
+    // The tab may show another project by now; only a known one may be named.
+    const target = projectId === undefined ? current : projectId;
+    if (target !== null && target !== current && !projects.some((p) => p.id === target)) return false;
+    const ok = writeTodos(target, list);
     if (ok && todoSync) todoSync.soon();
     return ok;
   });

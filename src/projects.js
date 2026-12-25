@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const paths = require('./paths');
+const { saveJson, readForWrite } = require('./safefile');
 const os = require('os');
 const { hasText, normalizeText } = require('./localized');
 
@@ -273,6 +274,8 @@ function addProject(entry) {
   if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) return null;
 
   const resolvedPath = path.normalize(expandHome(entry.path.trim()));
+  const local = localForWrite();
+  if (!local) return null;
   const current = loadProjects();
 
   // Case-insensitive compare: Windows paths differing only by case are the
@@ -286,10 +289,12 @@ function addProject(entry) {
     ? entry.label.trim()
     : path.basename(resolvedPath) || resolvedPath;
 
-  const existingIds = new Set(current.projects.map((p) => p.id));
+  // Ids from the strict read too: the list above reads leniently.
+  const dropped = new Set(Array.isArray(local.removedIds) ? local.removedIds : []);
+  const stored = (Array.isArray(local.projects) ? local.projects : []).map((p) => p && p.id).filter((i) => i && !dropped.has(i));
+  const existingIds = new Set([...current.projects.map((p) => p.id), ...stored]);
   const id = uniqueId(slugify(label), existingIds);
 
-  const local = readJson(localFile()) || {};
   // A re-added project regenerates the id it had before removal. Drop any
   // stale entry stored under that id and lift its tombstone; otherwise
   // loadProjects() hides the new entry and cloud sync spreads it as a deletion.
@@ -301,13 +306,19 @@ function addProject(entry) {
   list.push({ id, label, path: toPortablePath(resolvedPath), ...(remote ? { remote } : {}) });
 
   paths.ensureUserDir();
-  fs.writeFileSync(
-    localFile(),
-    JSON.stringify({ ...local, projects: list, removedIds }, null, 2) + '\n',
-    'utf8'
-  );
+  saveJson(localFile(), { ...local, projects: list, removedIds });
 
   return { ...loadProjects(), addedId: id };
+}
+
+/** projects.local.json for a write: null when it is locked, so nothing is replaced. */
+function localForWrite() {
+  try {
+    return readForWrite(localFile()) || {};
+  } catch (err) {
+    console.error('[projects] not saved, file unreadable:', err && err.message);
+    return null;
+  }
 }
 
 /**
@@ -332,17 +343,14 @@ function addProject(entry) {
 function removeProject(id) {
   if (typeof id !== 'string' || !id) return null;
 
-  const local = readJson(localFile()) || {};
+  const local = localForWrite();
+  if (!local) return null;
   const list = Array.isArray(local.projects) ? local.projects.filter((p) => p && p.id !== id) : [];
   const removedIds = new Set(Array.isArray(local.removedIds) ? local.removedIds : []);
   removedIds.add(id);
 
   paths.ensureUserDir();
-  fs.writeFileSync(
-    localFile(),
-    JSON.stringify({ ...local, projects: list, removedIds: [...removedIds] }, null, 2) + '\n',
-    'utf8'
-  );
+  saveJson(localFile(), { ...local, projects: list, removedIds: [...removedIds] });
 
   return loadProjects();
 }

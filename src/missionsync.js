@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { readDoc, writeAtomic } = require('./projectsync');
 const news = require('./missionnewsstore');
+const { brokenCopies } = require('./safefile');
 const missionProjects = require('./missionprojects');
 const { validKey } = require('./missionledgersync');
 
@@ -77,7 +78,7 @@ function createNewsProvider(file) {
 
     read(now) {
       const doc = readStore(file);
-      if (!doc) return { units: [], base: 0 };
+      if (!doc) return { units: [], base: 0, lost: true };
       const units = [];
       for (const { prefix, field, clean } of kinds) {
         const seen = new Set();
@@ -89,7 +90,7 @@ function createNewsProvider(file) {
           units.push([prefix + raw.id, v]);
         }
       }
-      return { units, base: mtimeBase(file, now), doc };
+      return { units, base: mtimeBase(file, now), doc, broken: brokenCopies(file) };
     },
 
     resolve(merged, local) {
@@ -126,13 +127,16 @@ function createMissionProjectsProvider(file) {
     owns: (k) => k === PINNED || k.startsWith(CLASS),
     valid: (k, v) => (k === PINNED ? pinnedList(v) : projectClass(k.slice(CLASS.length), v)),
 
+    /** After a loss the pinned list is both lists: this PC's new pins and the peers'. */
+    combine: (k, mine, theirs) => (k === PINNED ? pinnedList({ list: [...mine.list, ...theirs.list] }) : null),
+
     read(now) {
       const doc = readStore(file);
-      if (!doc) return { units: [], base: 0 };
+      if (!doc) return { units: [], base: 0, lost: true };
       const { classes, pinned } = missionProjects.normalize(doc);
       const units = Object.entries(classes).map(([key, cls]) => [CLASS + key, { class: cls }]);
       if (pinned.length) units.push([PINNED, { list: pinned }]);
-      return { units, base: mtimeBase(file, now), doc };
+      return { units, base: mtimeBase(file, now), doc, broken: brokenCopies(file) };
     },
 
     resolve(merged, local) {

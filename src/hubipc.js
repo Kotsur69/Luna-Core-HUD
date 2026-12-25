@@ -82,7 +82,8 @@ function readRunReports(dir, now) {
 /** ui.local.json through src/uiprefs.js (required on use: tests inject their own). */
 function defaultPrefs() {
   const { readUiPrefs, writeUiPrefs } = require('./uiprefs');
-  return { readPrefs: readUiPrefs, writePrefs: writeUiPrefs, file: () => paths.local('ui.local.json') };
+  // strict: a locked file skips the sync pass instead of publishing the defaults.
+  return { readPrefs: () => readUiPrefs({ strict: true }), writePrefs: writeUiPrefs, file: () => paths.local('ui.local.json') };
 }
 
 /** A getter that must never break the hub: null on any failure. */
@@ -281,4 +282,4 @@ function registerHubIpc({
   };
 }
 
-module.exports = { registerHubIpc, hubSources, readRunReports };
+module.exports = { defaultPrefs, registerHubIpc, hubSources, readRunReports };

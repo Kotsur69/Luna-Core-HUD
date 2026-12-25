@@ -34,6 +34,20 @@ const MAX_TOPICS_PER_ADD = 10;
 
 // Module state survives unmount (closing the panel never re-bills a scan).
 let news = { sources: [], topics: [] };
+// Saving sends the whole list, so nothing is saved before the stored one arrived.
+let newsLoaded = false;
+
+/** Reads the saved lists; a failure is logged and leaves saving blocked. */
+function loadSaved() {
+  return window.lunacore
+    .missionNewsConfig()
+    .then((saved) => {
+      news = saved;
+      newsLoaded = true;
+      renderLists();
+    })
+    .catch((err) => console.error('[mission] news config:', err && err.message));
+}
 let status = null;
 let scanning = false;
 // Finished scans, newest first: {id, at, names, briefing, sections}. Kept in
@@ -134,6 +148,12 @@ async function loadPeerReports() {
 
 /** @returns {Promise<boolean>} whether main saved it (it shows its own error otherwise). */
 async function save(next) {
+  if (!newsLoaded) {
+    // `next` was built on a list that never loaded: reload, the user repeats the change.
+    if (els) setStatus(els.status, t('mc.news.notLoaded'), true);
+    await loadSaved();
+    return false;
+  }
   const res = await window.lunacore.missionNewsSave(next).catch(ipcFailed);
   if (!res.ok) {
     if (els) setStatus(els.status, errorText(res.reason), true);
@@ -187,8 +207,9 @@ function addSource(e) {
   const platform = els.sourcePlatform.value;
   const before = news.sources.length;
   const next = { ...news, sources: [...news.sources, { platform, target, label: els.sourceLabel.value.trim() }] };
-  save(next).then(() => {
-    if (!els) return;
+  save(next).then((ok) => {
+    // A failed save already showed its own error.
+    if (!els || !ok) return;
     // Main dropped it: the target does not fit the platform.
     if (news.sources.length === before) {
       setStatus(els.status, t(`mc.news.badSource.${platform}`), true);
@@ -212,8 +233,8 @@ function addTopics(e) {
     setStatus(els.status, t('mc.news.noPlatform'), true);
     return;
   }
-  save({ ...news, topics: [...news.topics, ...queries.map((query) => ({ query, platforms }))] }).then(() => {
-    if (els) els.topicInput.value = '';
+  save({ ...news, topics: [...news.topics, ...queries.map((query) => ({ query, platforms }))] }).then((ok) => {
+    if (els && ok) els.topicInput.value = '';
   });
 }
 
@@ -568,13 +589,7 @@ defineWidget({
     });
     renderQuickPlatforms();
     renderPresets();
-    window.lunacore
-      .missionNewsConfig()
-      .then((saved) => {
-        news = saved;
-        renderLists();
-      })
-      .catch((err) => console.error('[mission] news config:', err && err.message));
+    loadSaved();
     renderLists();
     renderResults();
     renderStatus();

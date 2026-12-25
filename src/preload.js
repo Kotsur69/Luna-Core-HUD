@@ -826,8 +826,10 @@ contextBridge.exposeInMainWorld('lunacore', {
   // --- Pin-board todos (one list per project) ---
   /** Fetches the named (or active) tab's project list: [{text, done, at}]. */
   getTodos: (sessionId) => ipcRenderer.invoke('todo:read', sessionId),
-  /** Writes that project's whole list; Promise<boolean>. */
-  saveTodos: (list, sessionId) => ipcRenderer.invoke('todo:write', list, sessionId),
+  /** The same list with its project, for the widget: {projectId, items}. */
+  loadTodos: (sessionId) => ipcRenderer.invoke('todo:load', sessionId),
+  /** Writes the whole list of the project it was loaded from; Promise<boolean>. */
+  saveTodos: (list, sessionId, projectId) => ipcRenderer.invoke('todo:write', list, sessionId, projectId),
   /** A list was changed from outside the widget (Claude via the intake MCP
    *  tools): ({ projectId }). Returns an unsubscribe function. */
   onTodoChanged: (cb) => {

@@ -42,7 +42,8 @@ function registerNewsIpc({ ipcMain, guarded, job, openResolved, news, store, clo
     }
   };
 
-  ipcMain.handle('mission:news-config', () => store.loadNews());
+  // strict: the editor saves this list back, so a locked file must not arrive empty.
+  ipcMain.handle('mission:news-config', () => store.loadNews(undefined, { strict: true }));
 
   ipcMain.handle('mission:news-save', (_event, raw) => {
     try {

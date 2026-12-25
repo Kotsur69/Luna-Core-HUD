@@ -29,6 +29,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { normalizeTodo, MAX_ITEMS } = require('./todo');
 const { restoreLegacyCuts } = require('./todorows');
+const { writeAtomic } = require('./safefile');
 const { validKey, MACHINE_RE } = require('./missionledgersync');
 
 const VERSION = 1;
@@ -148,24 +149,41 @@ function validPeerProjects(raw, now) {
   return out;
 }
 
+/** The last sync's snapshots; none when the file is missing or torn. A locked file throws: skip the pass. */
 function readMeta(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     return data && data.v === VERSION && data.projects && typeof data.projects === 'object' ? data.projects : {};
-  } catch {
-    return {};
+  } catch (err) {
+    if (err instanceof SyntaxError || (err && err.code === 'ENOENT')) return {};
+    throw err;
   }
 }
 
 const emptyMeta = () => ({ snap: {}, u: {}, gone: {} });
 
 /**
+ * The snapshot this list may be diffed against. Two projects with one git
+ * remote share a key, and a snapshot taken from the other one's list would
+ * turn all of its items into deletions; so would one taken before this PC
+ * lost its list. Both start over (tombstones kept), as on a first sync.
+ * @returns {{meta: object, fresh: boolean}}
+ */
+function snapshotFor(prev, id, lost) {
+  if (!prev) return { meta: emptyMeta(), fresh: true };
+  const otherList = typeof prev.id === 'string' && prev.id !== id;
+  return lost || otherList ? { meta: { ...emptyMeta(), gone: prev.gone }, fresh: true } : { meta: prev, fresh: false };
+}
+
+/**
  * @param {{machine:string, projects:()=>{id:string,path:string}[],
- *   resolveKey:(path:string)=>string, readTodos:(id)=>object[], writeTodos:(id, list)=>boolean,
+ *   resolveKey:(path:string)=>string, readTodos:(id)=>object[]|null, writeTodos:(id, list)=>boolean,
  *   metaFile:string, now?:()=>number, extraPeers?:()=>object[]|null,
  *   onPublish?:(projects:object)=>void}} deps  extraPeers = the cloud
  *   (src/cloudsync.js): raw `projects` maps, validated here, or null while
  *   the cloud is off (no sync then). onPublish gets what this PC publishes.
+ *   readTodos returns null when this PC has no list (lost or never had one,
+ *   as opposed to an emptied one) and throws when the file is unreadable.
  */
 function createTodoSync({ machine, projects, resolveKey, readTodos, writeTodos, metaFile, now = Date.now, extraPeers = () => null, onPublish = () => {} }) {
   if (!MACHINE_RE.test(machine)) throw new Error('bad machine name');
@@ -186,22 +204,23 @@ function createTodoSync({ machine, projects, resolveKey, readTodos, writeTodos, 
       // other way round): read and publish under both so they always meet.
       const alias = syncKey(null, id);
       const keysFor = alias && alias !== key ? [key, alias] : [key];
-      const local = readTodos(id);
-      const prev = metas[key];
-      const stamped = stamp(local, prev || emptyMeta(), t, prev ? t : 0);
+      const stored = readTodos(id);
+      const local = stored || [];
+      const { meta, fresh } = snapshotFor(metas[key], id, !stored);
+      const stamped = stamp(local, meta, t, fresh ? 0 : t);
       const theirs = peers.flatMap((p) => keysFor.map((k) => p[k]).filter(Boolean));
       const out = merge(local, stamped, theirs, t);
       // Write before publishing: a failed local write must not advertise the merge.
       if (out.changed && !writeTodos(id, out.list)) continue;
       if (out.changed) changed.push(id);
-      metas[key] = out.meta;
+      metas[key] = { ...out.meta, id };
       const mine = {
         items: out.list.filter((x) => validAt(x.at)).map((x) => ({ ...x, u: out.meta.u[x.at] })),
         gone: out.meta.gone,
       };
       for (const k of keysFor) published[k] = mine;
     }
-    fs.writeFileSync(metaFile, JSON.stringify({ v: VERSION, projects: metas }) + '\n', 'utf8');
+    writeAtomic(metaFile, JSON.stringify({ v: VERSION, projects: metas }) + '\n');
     onPublish(published);
     return changed;
   }
@@ -235,7 +254,7 @@ const FIRST_SYNC_MS = 5000;
 function startTodoSync({ getProjects, onChanged, cloud = null }) {
   const os = require('os');
   const paths = require('./paths');
-  const { readTodos, writeTodos } = require('./todo');
+  const { readStoredList, writeTodos } = require('./todo');
   const { machineName } = require('./missionledgersync');
   const projectStore = require('./missionprojects');
   const { createRepoKeys } = require('./missionrepokey');
@@ -244,7 +263,7 @@ function startTodoSync({ getProjects, onChanged, cloud = null }) {
     machine: machineName(os.hostname()),
     projects: () => (getProjects() || []).map((p) => ({ id: p.id, path: p.path })),
     resolveKey: (p, id) => syncKey(keys.resolve(p).key, id),
-    readTodos,
+    readTodos: readStoredList,
     writeTodos,
     metaFile: paths.local('todo-sync.local.json'),
     ...(cloud ? cloud.hooks('todos') : {}),

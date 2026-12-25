@@ -48,7 +48,8 @@ function createHostDefaultProvider(file) {
       // Stamped with the file's change time on a first sync: a fresh
       // --make-default beats an older default from another host.
       const base = v ? Math.floor(Math.min(fs.statSync(file).mtimeMs, now)) : 0;
-      return { units: v ? [[KEY, v]] : [], base };
+      // Nothing here removes the file on purpose: a missing one is lost, not a removal.
+      return { units: v ? [[KEY, v]] : [], base, lost: !fs.existsSync(file) };
     },
     write(units) {
       const hit = units.find(([k]) => k === KEY);

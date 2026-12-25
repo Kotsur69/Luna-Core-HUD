@@ -192,14 +192,25 @@ function removeMemory({ dir, key, found, graveyardFile, now }) {
  * @returns {{ok: true, key: string, projectId: string, at: number}|{ok: false, reason: string, projectId?: string, at?: number}}
  *   reason 'remove-failed' = the card was written but the memory is still there
  */
+/** The list the card is appended to, or null when it cannot be read (read is strict in main). */
+function listForWrite(todos, projectId) {
+  try {
+    const list = todos.read(projectId);
+    return Array.isArray(list) ? list : null;
+  } catch (err) {
+    console.error('[memory] to-do list not readable:', err && err.message);
+    return null;
+  }
+}
+
 function moveToTodo({ dir, key, draft, now, projectIdFor, todos, graveyardFile, log = null, vectorOf = null }) {
   const found = findMemory(dir, key, vectorOf);
   if (!found.record) return fail(found.reason);
   const target = targetOf(found.record, projectIdFor);
   if (!target.projectId) return fail(target.reason);
   const { projectId } = target;
-  const list = todos.read(projectId);
-  if (!Array.isArray(list)) return fail('todo-failed');
+  const list = listForWrite(todos, projectId);
+  if (!list) return fail('todo-failed');
   const earlier = existingCard(list, key);
   let at = earlier ? earlier.at : null;
   if (!earlier) {
@@ -222,6 +233,7 @@ function moveToTodo({ dir, key, draft, now, projectIdFor, todos, graveyardFile, 
 }
 
 module.exports = {
+  listForWrite,
   draftFromMemory,
   cleanDraft,
   todoProjectFor,

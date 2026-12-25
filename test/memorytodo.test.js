@@ -350,7 +350,7 @@ test('preload exposes the two channels with typeof guards, beside the other memo
 test('main wires the to-do deps into registerMemoryIpc', () => {
   const main = read('src/main.js');
   const call = main.slice(main.indexOf('registerMemoryIpc({'), main.indexOf('registerMemoryBrainIpc({'));
-  for (const dep of ['todoProjects: () => projects', 'memoryProjectOf:', 'read: readTodos', 'write: writeTodos', "send('todo:changed'"]) {
+  for (const dep of ['todoProjects: () => projects', 'memoryProjectOf:', 'read: (id) => readTodos(id, { strict: true })', 'write: writeTodos', "send('todo:changed'"]) {
     assert.ok(call.includes(dep), `${dep} is not passed`);
   }
 });

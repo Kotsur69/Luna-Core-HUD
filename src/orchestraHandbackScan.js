@@ -278,7 +278,13 @@ function parseScanAnswer(answer, validPackageIds = []) {
  * list-headroom caps so one bad item never drops valid siblings.
  */
 function fileScannedTasks({ runId, projectId, candidates, readTodos, writeTodos, recordFollowups, now, log = () => {} }) {
-  let list = normalizeTodos(readTodos(projectId));
+  let list;
+  try {
+    list = normalizeTodos(readTodos(projectId, { strict: true }));
+  } catch (err) {
+    log(`[handback-scan] to-dos not readable, nothing filed: ${err && err.message}`);
+    return { ok: false, filed: [] };
+  }
   const openTitles = new Set(list.filter((c) => !c.done).map((c) => normalizeTitle(c.text)));
   const existingRun = normalizeFollowupEntries(recordFollowups.list ? recordFollowups.list(runId) : [], runId);
   for (const e of existingRun) openTitles.add(normalizeTitle(e.title));
@@ -459,6 +465,7 @@ function createHandbackScanner({
 }
 
 module.exports = {
+  fileScannedTasks,
   SCAN_LEDGER_FILE,
   SCAN_FALLBACK_PACKAGE,
   MAX_HANDBACK_PER_PKG,
