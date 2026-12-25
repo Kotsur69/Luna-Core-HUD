@@ -7,6 +7,9 @@
 //
 //   pull   sync_units where scope = s and rev > cursor, pages of PAGE
 //          -> mirror (cloudrows.applyRows) -> peers(s) for the next local sync
+//          every FULL_PULL_MS once from rev 0: a row the cursor stepped over
+//          (two devices pushing at once, before 20261225120000_push_units_order.sql)
+//          comes back
 //   push   what a local sync published (published(s, doc)), minus what the
 //          cloud already has (`pushed`), via push_units in batches of BATCH
 //
@@ -15,7 +18,8 @@
 // the next run sends what is still missing. Rows written by this machine do
 // not count as news, so our own push does not trigger a local re-sync.
 //
-// State: cloud-sync.local.json = {v:1, user, scopes: {<scope>: {cursor, pushed, mirror}}}.
+// State: cloud-sync.local.json = {v:1, user, scopes: {<scope>: {cursor, pushed, mirror, full?}}};
+// full = when the scope was last read from the start.
 // It belongs to one user: a different user id starts from scratch, and
 // reset() (logout) deletes it and cancels a run that is still in flight.
 //
@@ -39,6 +43,8 @@ const PAGE = 1000;
 const BATCH = 500;
 /** PostgREST answers with these when the server refuses the data itself: retrying the same unit can't help (mobile/src/outbox.js). */
 const REFUSED_STATUS = new Set([400, 409, 413]);
+/** A scope is read from the start again this often: a few hundred to a few thousand rows. */
+const FULL_PULL_MS = 7 * 24 * 60 * 60 * 1000;
 /** A runaway pull (a bug, a hostile server) stops here instead of looping. */
 const MAX_PAGES = 100;
 /** A unit the server refused is sent again after this long (the size limit may have been raised). */
@@ -106,26 +112,76 @@ function createCloudSync({ client, machine, stateFile, userId = () => null, onPu
     fs.renameSync(tmp, stateFile);
   }
 
-  /** @returns {Promise<boolean>} whether another machine's rows arrived */
-  async function pull(scope, alive) {
-    let foreign = false;
+  /** Whether the scope is due to be read from the start; a last time in the future (a wrong clock) counts as due. */
+  function fullPullDue(scope) {
+    const since = now() - (Number(state[scope].full) || 0);
+    return !(since >= 0 && since < FULL_PULL_MS);
+  }
+
+  /**
+   * One read of a scope's rows after `from`, page by page.
+   * @returns {Promise<{news: boolean, complete: boolean}>} news = another machine's new or changed rows arrived
+   */
+  async function readFrom(scope, start, alive) {
+    let news = false;
+    let from = start;
+    // Read from the start again, most rows are known.
+    const isNews = (r) => {
+      if (typeof r.machine === 'string' && r.machine.toLowerCase() === machine.toLowerCase()) return false;
+      const known = Object.hasOwn(state[scope].mirror, r.key) ? state[scope].mirror[r.key] : null;
+      return !known || String(known.u) !== String(r.u);
+    };
     for (let page = 0; page < MAX_PAGES; page++) {
       const { data, error: err } = await client
         .from('sync_units')
         .select(COLUMNS)
         .eq('scope', scope)
-        .gt('rev', state[scope].cursor)
+        .gt('rev', from)
         .order('rev', { ascending: true })
         .limit(PAGE);
       alive();
       if (err || !Array.isArray(data)) throw new Error('pull-failed', { cause: err });
-      if (!data.length) break;
-      foreign ||= data.some((r) => typeof r.machine !== 'string' || r.machine.toLowerCase() !== machine.toLowerCase());
-      state = { ...state, [scope]: rows.applyRows(state[scope], data, now()) };
-      save();
-      if (data.length < PAGE) break;
+      news ||= data.some(isNews);
+      if (data.length) {
+        state = { ...state, [scope]: { ...state[scope], ...rows.applyRows(state[scope], data, now()) } };
+        save();
+      }
+      if (data.length < PAGE) return { news, complete: true };
+      // The rows come in the order of rev: the last one says where the next page starts.
+      const last = Number(data[data.length - 1].rev);
+      if (!Number.isSafeInteger(last) || last <= from) break;
+      from = last;
     }
-    return foreign;
+    return { news, complete: false };
+  }
+
+  /**
+   * The rows after the cursor, then, when it is due, the whole scope once more.
+   * In this order, and on its own, a full read that keeps failing holds nothing back.
+   * @returns {Promise<boolean>} whether another machine's rows arrived
+   */
+  async function pull(scope, alive) {
+    const due = fullPullDue(scope);
+    const start = state[scope].cursor;
+    const fresh = await readFrom(scope, start, alive);
+    if (!due) return fresh.news;
+    let full = fresh;
+    if (start !== 0) {
+      try {
+        full = await readFrom(scope, 0, alive);
+      } catch (err) {
+        if (err instanceof Cancelled) throw err;
+        // The new rows are in; the push and the other scopes must not wait for this. Tried again next time.
+        console.error(`[cloudsync] full read of ${scope} failed:`, (err && err.cause && err.cause.message) || (err && err.message) || 'error');
+        return fresh.news;
+      }
+    }
+    // Noted only once every page arrived: a failed one is read from the start again.
+    if (full.complete) {
+      state = { ...state, [scope]: { ...state[scope], full: now() } };
+      save();
+    }
+    return fresh.news || full.news;
   }
 
   /** The units still to send: unpushed, minus the ones refused at this same stamp within REFUSED_RETRY_MS. */
@@ -405,4 +461,4 @@ function startCloud({ machine, legacyMachine }) {
   };
 }
 
-module.exports = { createCloudSync, startCloud, SCOPES, MEMORY_SCOPE, PAGE, BATCH, REFUSED_RETRY_MS };
+module.exports = { createCloudSync, startCloud, SCOPES, MEMORY_SCOPE, PAGE, BATCH, REFUSED_RETRY_MS, FULL_PULL_MS };
