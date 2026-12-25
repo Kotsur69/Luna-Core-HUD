@@ -188,3 +188,47 @@ test('finishPackage: the guard stays on when the main checkout cannot be found',
   assert.equal(res.ok, true, res.detail);
   assert.equal(git(wt.root, 'log', '--format=', '--name-only', `${pkg.baseSha}..HEAD`).includes('.env'), false);
 });
+
+test('finishPackage: an env file the main branch already has on origin is allowed, though the main folder is behind', async (t) => {
+  const { repo, write } = makeRepo(t);
+  const wt = await addWorktree(repo, 'pkg');
+  // Someone else puts a tracked .env.test on main; the worker merges it in.
+  const other = path.join(path.dirname(repo), 'other');
+  execFileSync('git', ['clone', '-q', path.join(path.dirname(repo), 'origin.git'), other], { stdio: 'pipe' });
+  for (const [k, v] of [['user.name', 'o'], ['user.email', 'o@example.invalid']]) git(other, 'config', k, v);
+  write(other, '.env.test', 'MODE=test\n');
+  git(other, 'add', '-A');
+  git(other, 'commit', '-q', '-m', 'tracked env');
+  git(other, 'push', '-q', 'origin', 'main');
+  write(wt.root, 'app.js', 'v2\n');
+  git(wt.root, 'commit', '-qam', 'work');
+  git(wt.root, 'fetch', '-q', 'origin');
+  git(wt.root, 'merge', '-q', '--no-edit', 'origin/main');
+  const res = await finishPackage({ id: 'p1', root: wt.root, branch: wt.branch, baseSha: git(repo, 'rev-parse', 'main') });
+  assert.equal(res.ok, true, res.detail);
+});
+
+test('finishPackage: the advice names the worktree, and never a start before what is already on origin', async (t) => {
+  const { repo, write } = makeRepo(t, '');
+  const wt = await addWorktree(repo, 'pkg');
+  const base = git(repo, 'rev-parse', 'main');
+  const pkg = { id: 'p1', root: wt.root, branch: wt.branch, baseSha: base };
+  write(wt.root, '.env', 'KEY=secret-value\n');
+  git(wt.root, 'add', '-A');
+  git(wt.root, 'commit', '-qm', 'oops');
+  const first = await finishPackage(pkg);
+  assert.equal(first.ok, false);
+  assert.ok(first.detail.includes(wt.root), first.detail);
+  assert.ok(first.detail.includes(`git reset --soft ${base.slice(0, 12)}`), first.detail);
+  // Followed to the letter it gets past the check.
+  git(wt.root, 'reset', '--soft', base.slice(0, 12));
+  git(wt.root, 'reset', '-q', '--', '.env');
+  write(wt.root, 'app.js', 'v2\n');
+  git(wt.root, 'commit', '-qam', 'again');
+  assert.equal((await finishPackage(pkg)).ok, true);
+  git(wt.root, 'add', '-A');
+  git(wt.root, 'commit', '-qm', 'oops again');
+  const later = await finishPackage(pkg);
+  assert.equal(later.ok, false);
+  assert.ok(later.detail.includes(`git reset --soft origin/${wt.branch}`), later.detail);
+});

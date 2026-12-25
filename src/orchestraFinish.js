@@ -329,7 +329,7 @@ async function finishPackage(pkg, deps = {}) {
 
   const env = await committedEnvFiles(pkg, execImpl);
   if (!env.ok) return { ok: false, stage: 'commit', detail: env.detail };
-  if (env.files.length) return { ok: false, stage: 'commit', detail: envRefusal(env, pkg.baseSha) };
+  if (env.files.length) return { ok: false, stage: 'commit', detail: envRefusal(env, pkg.root) };
 
   // Before verify: no 14 min test run for a push that cannot succeed.
   const blocked = await prePushBlock(pkg, execImpl);

@@ -43,8 +43,9 @@ function mainRootOf(root) {
 
 /**
  * The env files among `files` that the main branch does not track: not in the
- * main checkout's index, nor in the commit the branch started from. A git
- * failure counts as untracked (leaving a file out is safe, committing is not).
+ * main checkout's index, nor in the commit the branch started from, nor on
+ * origin (its default branch, and the one the main checkout follows, which may
+ * be ahead of that checkout). A git failure counts as untracked (leaving a file out is safe, committing is not).
  */
 async function privateOnes(root, baseSha, files, execImpl) {
   const env = files.filter(isEnvFile);
@@ -54,8 +55,13 @@ async function privateOnes(root, baseSha, files, execImpl) {
     if (res.ok) for (const f of pathList(res.stdout)) known.add(f);
   };
   const main = mainRootOf(root);
-  if (main) note(await runGit(main, ['--literal-pathspecs', 'ls-files', '-z', '--', ...env], execImpl));
-  if (baseSha) note(await runGit(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', baseSha, '--', ...env], execImpl));
+  const inTree = (cwd, ref) => runGit(cwd, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', ref, '--', ...env], execImpl);
+  if (main) {
+    note(await runGit(main, ['--literal-pathspecs', 'ls-files', '-z', '--', ...env], execImpl));
+    note(await inTree(main, '@{upstream}'));
+  }
+  if (baseSha) note(await inTree(root, baseSha));
+  note(await inTree(root, 'refs/remotes/origin/HEAD'));
   return env.filter((f) => !known.has(f));
 }
 
@@ -75,6 +81,7 @@ async function stageAllButEnv(root, baseSha, execImpl) {
   // Also drops one the worker had staged itself.
   const reset = await runGit(root, ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...drop], execImpl);
   if (!reset.ok) return { ok: false, staged: false, stderr: reset.stderr };
+  console.warn(`[envguard] left out of the commit in ${root}: ${drop.slice(0, 10).join(', ')}`);
   // Exit 0 = nothing staged.
   const diff = await runGit(root, ['diff', '--cached', '--quiet'], execImpl);
   return { ok: true, staged: !diff.ok, stderr: '' };
@@ -84,7 +91,8 @@ async function stageAllButEnv(root, baseSha, execImpl) {
  * The private env files some unpushed commit adds or changes (removing one in
  * a later commit does not take it out of the history).
  * @param {{root:string, baseSha?:string|null}} pkg
- * @returns {Promise<{ok:true, files:string[], noMain:boolean} | {ok:false, detail:string}>}
+ * @returns {Promise<{ok:true, files:string[], noMain:boolean, from:string|null} | {ok:false, detail:string}>}
+ *   from: where the clean part of the branch ends, for the advice in envRefusal
  */
 async function committedEnvFiles(pkg, execImpl) {
   const range = pkg.baseSha ? ['HEAD', `^${pkg.baseSha}`] : ['HEAD', '--not', '--remotes=origin'];
@@ -94,15 +102,18 @@ async function committedEnvFiles(pkg, execImpl) {
   const res = await runGit(pkg.root, args, execImpl);
   if (!res.ok) return { ok: false, detail: `could not check the commits for env files: ${firstLine(res.stderr)}` };
   const files = await privateOnes(pkg.root, pkg.baseSha, pathList(res.stdout), execImpl);
-  return { ok: true, files, noMain: !mainRootOf(pkg.root) };
+  // Commits already on origin passed this check before they went there, and
+  // must not be rewritten: LunaCore never force-pushes.
+  const pushed = files.length && pkg.branch ? await runGit(pkg.root, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${pkg.branch}`], execImpl) : { ok: false };
+  const from = pushed.ok ? `origin/${pkg.branch}` : pkg.baseSha ? String(pkg.baseSha).slice(0, 12) : null;
+  return { ok: true, files, noMain: !mainRootOf(pkg.root), from };
 }
 
 /** Why the push is refused and how to get past it. */
-function envRefusal({ files, noMain }, baseSha) {
-  const base = baseSha ? String(baseSha).slice(0, 12) : '<start commit>';
+function envRefusal({ files, noMain, from }, root) {
   return [
     `not pushed: commits on this branch add or change ${files.slice(0, 5).join(', ')}; env files stay out of git.`,
-    `Take them out of the history (git reset --soft ${base}, git reset -- <file>, commit again), then Retry.`,
+    `In the package's worktree ${root} (not in the main folder) take them out of the history: git reset --soft ${from || '<start commit>'}, git reset -- <file>, commit again. Then Retry.`,
     'If a file is meant to be committed, rename it to end in .example or commit it on the main branch first.',
     noMain ? '(The main checkout was not found: judged by the branch start only.)' : '',
   ].filter(Boolean).join(' ');

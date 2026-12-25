@@ -781,3 +781,50 @@ test('stashPaths: staged delete and rename, a case-only rename and a nested repo
     await r.done();
   }
 });
+
+test('stashPaths: a merge the user has open is never touched', async () => {
+  const r = setupRepos();
+  try {
+    const baseline = await dirtyPaths(r.checkout);
+    git(r.checkout, 'checkout', '-q', '-b', 'side');
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'theirs\n');
+    git(r.checkout, 'commit', '-qam', 'theirs');
+    git(r.checkout, 'checkout', '-q', '-');
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'ours\n');
+    git(r.checkout, 'commit', '-qam', 'ours');
+    assert.throws(() => git(r.checkout, 'merge', '-q', 'side'));
+    const before = git(r.checkout, 'ls-files', '-u');
+    assert.ok(before);
+
+    const res = await stashPaths(r.checkout, await newDirt(r.checkout, baseline), 'put away test', baseline);
+    assert.equal(res.ok, false);
+    assert.match(res.err, /merge is in progress/);
+    assert.equal(git(r.checkout, 'ls-files', '-u'), before, 'both sides are still in the index');
+
+    // Resolved but not committed yet: still the user's merge.
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'both\n');
+    git(r.checkout, 'add', 'app.js');
+    assert.equal((await stashPaths(r.checkout, ['app.js'], 'put away test', baseline)).ok, false);
+    assert.equal(git(r.checkout, 'stash', 'list'), '');
+    assert.equal(read(path.join(r.checkout, 'app.js')), 'both\n');
+  } finally {
+    await r.done();
+  }
+});
+
+test('stashPaths: a file whose only copy is in the index stays there', async () => {
+  const r = setupRepos();
+  try {
+    const baseline = await dirtyPaths(r.checkout);
+    fs.writeFileSync(path.join(r.checkout, 'gone.txt'), 'only in the index\n');
+    git(r.checkout, 'add', 'gone.txt');
+    fs.rmSync(path.join(r.checkout, 'gone.txt'));
+    fs.writeFileSync(path.join(r.checkout, 'app.js'), 'left behind\n');
+    const res = await stashPaths(r.checkout, await newDirt(r.checkout, baseline), 'put away test', baseline);
+    assert.equal(res.ok, true, res.err);
+    assert.deepEqual(res.paths, ['app.js']);
+    assert.equal(git(r.checkout, 'show', ':gone.txt'), 'only in the index');
+  } finally {
+    await r.done();
+  }
+});

@@ -9,6 +9,8 @@
 
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const { execFile } = require('child_process');
 const { gitTimeoutFor } = require('./gitTimeouts');
 
@@ -48,6 +50,20 @@ async function newDirt(repoPath, baseline) {
 }
 
 /**
+ * Whether the user is in the middle of a merge, cherry-pick or revert here:
+ * unstaging would drop the conflict entries, and a later commit would record
+ * the merge without the other side. Unreadable counts as yes.
+ */
+async function midMerge(repoPath) {
+  const unmerged = await git(repoPath, ['ls-files', '-u']);
+  if (!unmerged.ok || unmerged.out) return true;
+  for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    if ((await git(repoPath, ['rev-parse', '--verify', '--quiet', ref])).ok) return true;
+  }
+  return false;
+}
+
+/**
  * `git stash push --include-untracked` of the run's dirt. A staged delete or
  * rename or a nested repository ("sub/") would fail the whole stash and leave a
  * stray entry: folders are dropped and the chosen paths are unstaged first (the
@@ -58,16 +74,22 @@ async function newDirt(repoPath, baseline) {
 async function stashPaths(repoPath, paths, message, baseline) {
   const files = (list) => list.filter((p) => !p.endsWith('/'));
   const tooMany = (list) => list.reduce((n, p) => n + p.length + 1, 0) > MAX_ARG_CHARS;
+  if (await midMerge(repoPath)) return { ok: false, err: 'a merge is in progress in the project folder' };
   let chosen = files(paths);
   if (tooMany(chosen)) return { ok: false, err: `too many files to put away (${chosen.length})` };
   const staged = await git(repoPath, ['diff', '--cached', '--name-only', '-z', '--no-renames']);
   if (!staged.ok) return { ok: false, err: staged.err || 'git diff failed' };
+  const added = await git(repoPath, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=A']);
+  if (!added.ok) return { ok: false, err: added.err || 'git diff failed' };
+  // Staged as new, then gone from the disk: the index holds the only copy.
+  const onlyInIndex = new Set(added.out.split('\0').filter((p) => p && !fs.existsSync(path.join(repoPath, p))));
+  chosen = chosen.filter((p) => !onlyInIndex.has(p));
   const wanted = new Set(chosen);
   const unstage = staged.out.split('\0').filter((p) => wanted.has(p));
   if (unstage.length) {
     const reset = await git(repoPath, ['--literal-pathspecs', 'reset', '-q', '--', ...unstage]);
     if (!reset.ok) return { ok: false, err: reset.err || 'git reset failed' };
-    chosen = files(await newDirt(repoPath, baseline));
+    chosen = files(await newDirt(repoPath, baseline)).filter((p) => !onlyInIndex.has(p));
     if (tooMany(chosen)) return { ok: false, err: `too many files to put away (${chosen.length})` };
   }
   if (!chosen.length) return { ok: true, paths: [] };
