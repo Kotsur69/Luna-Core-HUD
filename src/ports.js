@@ -81,6 +81,17 @@ async function scanPorts(opts = {}) {
 }
 
 /**
+ * The same scan through the shared PowerShell worker (src/pollWorker.js), for
+ * the periodic watcher on Windows: scanPorts() starts a powershell.exe per call.
+ *
+ * @param {(name: string) => Promise<string>} query
+ * @returns {Promise<Array<{port:number, procId:number, name:string, system:boolean}>>}
+ */
+async function scanPortsVia(query) {
+  return parseWindowsPorts(await query('ports')).map((r) => ({ ...r, system: isSystemPort(r) }));
+}
+
+/**
  * Kills a process tree by PID via `src/platform.js`. Resolves to whether it worked.
  * @param {number} pid
  * @param {{platform?:string, execFileImpl?:Function, killImpl?:Function, log?:(msg:string) => void}} [opts]
@@ -119,6 +130,7 @@ class PortWatcher {
 
   start() {
     if (this.timer) return;
+    this.lastJson = ''; // whoever just started watching gets the first scan, changed or not
     this.timer = setInterval(() => this.tick(), this.intervalMs);
     this.tick(); // first scan immediately
   }
@@ -158,6 +170,7 @@ class PortWatcher {
 
 module.exports = {
   scanPorts,
+  scanPortsVia,
   pidOnPort,
   killProcess,
   PortWatcher,

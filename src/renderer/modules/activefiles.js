@@ -47,6 +47,7 @@ import { defineWidget } from './registry.js';
 import { getActiveSessionId } from './terminals.js';
 import { parseDiff } from '../../filediff.js';
 import { closeWithExit, cancelExit } from './motion.js';
+import { everyVisible } from './visibletimer.js';
 import { beginListUpdate, endListUpdate } from './flip.js';
 
 /** Honest truncation (ports.js's rule): show this many, state the rest -
@@ -874,7 +875,7 @@ defineWidget({
     render();
     refreshDeleted(); // do not wait a full interval for the first check
 
-    const staleTimer = setInterval(() => {
+    const stopStaleCheck = everyVisible(() => {
       if (clearStaleInProgress(files, Date.now(), MAX_LIVE_MS)) render();
       refreshDeleted();
     }, STALE_CHECK_MS);
@@ -882,7 +883,7 @@ defineWidget({
     return () => {
       offLang();
       offCtx();
-      clearInterval(staleTimer);
+      stopStaleCheck();
       closeDiffModal();
       els = null;
     };

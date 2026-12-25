@@ -139,7 +139,9 @@ const {
   findSessionIdForProject,
 } = require('./hotkeys');
 // Localhost port tracker (7B): passive scan of listening ports + kill.
-const { killProcess, PortWatcher } = require('./ports');
+const { killProcess, PortWatcher, scanPortsVia } = require('./ports');
+const { PollWorker } = require('./pollWorker');
+const { FeedGate, registerFeedGateIpc, followWindow } = require('./feedgate');
 
 // MCP server health: config + transcript-mined usage, and an on-demand probe.
 const { getMcpHealth, probeServer } = require('./mcphealth');
@@ -644,6 +646,19 @@ let sessionSeq = 0;
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+// Windows: ports, GPU and media samples come from one long-lived PowerShell,
+// and only while a widget shows them. Elsewhere the pollers run as they always
+// did (lsof / osascript, no GPU reading).
+const pollWorker = process.platform === 'win32' ? new PollWorker() : null;
+const pollQuery = pollWorker ? (name) => pollWorker.request(name) : undefined;
+const feedGate = new FeedGate();
+
+/** Lets the gate run a poller on Windows; starts it for good everywhere else. */
+function runSampler(feed, sampler) {
+  if (pollWorker) feedGate.attach(feed, sampler);
+  else sampler.start();
+}
+
 /** @type {PortWatcher | null} */
 let portWatcher = null;
 /** @type {UsageWatcher | null} */
@@ -965,6 +980,7 @@ function createWindow() {
     },
   });
 
+  followWindow(mainWindow, feedGate);
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // Two keyboard namespaces, deliberately kept apart:
@@ -2933,8 +2949,8 @@ function startPortWatcher() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('ports:update', ports);
     }
-  });
-  portWatcher.start();
+  }, undefined, pollQuery ? { scan: () => scanPortsVia(pollQuery) } : {});
+  runSampler('ports', portWatcher);
 }
 
 // ---- Passive Observer: subscription usage limits (5h + week) -----------
@@ -3067,8 +3083,8 @@ const ENABLE_TELEMETRY = true;
 
 function startTelemetryWatcher() {
   if (!ENABLE_TELEMETRY) return;
-  gpuSampler = new GpuSampler();
-  gpuSampler.start();
+  gpuSampler = new GpuSampler(undefined, { query: pollQuery });
+  runSampler('gpu', gpuSampler);
   telemetryWatcher = new TelemetryWatcher((payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       // Stamped on here, not inside telemetry.js: gpuSampler runs on its own
@@ -3096,8 +3112,10 @@ function startMediaWatcher() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('media:update', state);
     }
-  });
-  mediaSampler.start();
+  }, { query: pollQuery });
+  runSampler('media', mediaSampler);
+  // Voice ducking reads the player's state with or without the widget.
+  feedGate.hold('media', readUiPrefs().voiceDuckingEnabled === true);
 }
 
 // ---- Clipboard history ------------------------------------------------------
@@ -3871,6 +3889,12 @@ function registerIpc() {
         .filter((s) => s && s.proc && Number.isInteger(s.proc.pid))
         .map((s) => ({ sessionId: s.id, pid: s.proc.pid })),
     }),
+    isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
+  });
+  // Which of the ports / GPU / media feeds are on screen; the others are not sampled.
+  registerFeedGateIpc({
+    ipcMain,
+    gate: feedGate,
     isTrustedSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event && event.sender === mainWindow.webContents),
   });
   // Settings -> Luna's Work -> Asset library keys: status (booleans) and set only.
@@ -4804,6 +4828,7 @@ function registerIpc() {
         /* not Win11, or an Electron that predates the API - stays opaque */
       }
     }
+    if (next) feedGate.hold('media', next.voiceDuckingEnabled === true);
     if (next && narrationManager) {
       narrationManager.setEnabled(next.soundEnabled);
       narrationManager.setVolume(next.soundVolume);
@@ -5180,6 +5205,8 @@ app.whenReady().then(() => {
  * (macOS Cmd+Q) and `window-all-closed` can call it safely.
  */
 function stopSystemWidgets() {
+  feedGate.close();
+  if (pollWorker) pollWorker.stop();
   if (gpuSampler) {
     gpuSampler.stop();
     gpuSampler = null;

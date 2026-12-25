@@ -1,6 +1,5 @@
-// Tests for parseGpu() - the only pure function in src/gpu.js (the rest
-// spawns a real process, see the comment at the bottom of the module and
-// test/ports.test.js for the same convention).
+// Tests for src/gpu.js. The poll worker it asks (src/pollWorker.js) is a stub
+// here; its own tests are in test/pollWorker.test.js.
 
 'use strict';
 
@@ -39,53 +38,74 @@ test('parseGpu returns null when the percent field has the wrong type or is miss
 });
 
 test('sampleGpu returns explicit macOS unsupported state on darwin without spawning anything', async () => {
-  let spawned = false;
+  let asked = false;
   const reading = await sampleGpu({
     platform: 'darwin',
-    execFile: () => {
-      spawned = true;
+    query: async () => {
+      asked = true;
     },
   });
-  assert.equal(spawned, false);
+  assert.equal(asked, false);
   assert.deepEqual(reading, { unsupported: true, reason: 'macos' });
   assert.equal(reading.percent, undefined);
 });
 
 test('GpuSampler on darwin reports explicit unsupported immediately and starts no timer', async () => {
-  let spawned = false;
+  let asked = false;
   const sampler = new GpuSampler(100, {
     platform: 'darwin',
-    execFile: () => {
-      spawned = true;
+    query: async () => {
+      asked = true;
     },
   });
   assert.deepEqual(sampler.current(), DARWIN_UNSUPPORTED);
   sampler.start();
   assert.equal(sampler.timer, null);
   await sampler.tick();
-  assert.equal(spawned, false);
+  assert.equal(asked, false);
   assert.deepEqual(sampler.current(), { unsupported: true, reason: 'macos' });
   sampler.stop();
 });
 
-test('sampleGpu invokes powershell.exe on win32 and resolves null on linux', async () => {
-  const calls = [];
-  const winReading = await sampleGpu({
-    platform: 'win32',
-    execFile: (cmd, args, _opts, cb) => {
-      calls.push({ cmd, args });
-      cb(null, '{"percent":37}');
-    },
-  });
-  assert.deepEqual(winReading, { percent: 37 });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, 'powershell.exe');
+test('sampleGpu asks the poll worker on win32 and resolves null on linux', async () => {
+  const asked = [];
+  const query = async (name) => {
+    asked.push(name);
+    return '{"percent":37}';
+  };
+  assert.deepEqual(await sampleGpu({ platform: 'win32', query }), { percent: 37 });
+  assert.deepEqual(asked, ['gpu']);
+  assert.equal(await sampleGpu({ platform: 'linux', query }), null);
+  assert.equal(await sampleGpu({ platform: 'win32' }), null);
+  assert.deepEqual(asked, ['gpu']);
+});
 
-  const linuxReading = await sampleGpu({
-    platform: 'linux',
-    execFile: () => {
-      throw new Error('should not spawn on linux');
-    },
-  });
-  assert.equal(linuxReading, null);
+test('GpuSampler samples at once on start and forgets the reading on stop', async () => {
+  const sampler = new GpuSampler(60000, { platform: 'win32', query: async () => '{"percent":37}' });
+  sampler.start();
+  await new Promise(setImmediate);
+  assert.deepEqual(sampler.current(), { percent: 37 });
+  sampler.stop();
+  assert.equal(sampler.current(), null, 'an old number must not pass for a current one');
+});
+
+test('an answer that lands after stop() is dropped', async () => {
+  let answer;
+  const sampler = new GpuSampler(60000, { platform: 'win32', query: () => new Promise((resolve) => { answer = resolve; }) });
+  sampler.start();
+  sampler.stop();
+  answer('{"percent":37}');
+  await new Promise(setImmediate);
+  assert.equal(sampler.current(), null);
+});
+
+test('a failing read leaves no reading and is logged once per reason', async () => {
+  const logs = [];
+  const sampler = new GpuSampler(60000, { platform: 'win32', query: async () => { throw new Error('no counter'); }, log: (m) => logs.push(m) });
+  sampler.start();
+  await new Promise(setImmediate);
+  await sampler.tick();
+  sampler.stop();
+  assert.equal(sampler.current(), null);
+  assert.deepEqual(logs, ['no reading: no counter']);
 });

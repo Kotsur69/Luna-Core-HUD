@@ -34,6 +34,7 @@
 import { t } from './util.js';
 import { onLangChange, onTelemetryUpdate } from './bus.js';
 import { defineWidget } from './registry.js';
+import { watchFeed } from './feedwatch.js';
 
 /** Samples kept on screen. 40 x 2 s = the last ~80 seconds. */
 export const TELEM_MAX = 40;
@@ -337,6 +338,9 @@ defineWidget({
       render();
     });
 
+    // RAM and CPU are free; the GPU counter is read only while its row is on screen.
+    const offWatch = watchFeed('gpu', els.gpu.section);
+
     // The footnotes and button titles are translated strings.
     const offLang = onLangChange(() => {
       syncPauseButton();
@@ -360,6 +364,7 @@ defineWidget({
     // silently restart a chart someone was reading.
     return () => {
       offTelemetry();
+      offWatch();
       offLang();
       els = null;
     };

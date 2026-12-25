@@ -1,8 +1,10 @@
 // ============================================================================
 // LunaCore - Media Deck: now-playing polling + transport/volume commands
 // ----------------------------------------------------------------------------
-//   - Windows: wraps helpers/media/now-playing.ps1 (GSMTC) and
-//     helpers/media/volume.ps1 (Core Audio COM interop).
+//   - Windows: the now-playing sample comes from the shared PowerShell worker
+//     (src/pollWorker.js). The commands wrap helpers/media/now-playing.ps1
+//     (GSMTC) and helpers/media/volume.ps1 (Core Audio COM interop), one
+//     powershell.exe per click.
 //   - macOS (darwin): uses `osascript` via execFile with argv arrays for
 //     Apple Music ("Music") and Spotify (only when already running, never
 //     launching an app) and system output volume/mute via `get volume settings`
@@ -20,10 +22,21 @@ const path = require('path');
 
 const IS_WINDOWS = process.platform === 'win32';
 
-const NOW_PLAYING_SCRIPT = path.join(__dirname, '..', 'helpers', 'media', 'now-playing.ps1');
-const VOLUME_SCRIPT = path.join(__dirname, '..', 'helpers', 'media', 'volume.ps1');
+/**
+ * A helper script as PowerShell can open it: in a packaged app this folder is
+ * inside app.asar, which only Electron can read; helpers/** is also unpacked
+ * next to it (package.json build.asarUnpack). Pure.
+ */
+function unpackedPath(file) {
+  return file.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+}
+
+const NOW_PLAYING_SCRIPT = unpackedPath(path.join(__dirname, '..', 'helpers', 'media', 'now-playing.ps1'));
+const VOLUME_SCRIPT = unpackedPath(path.join(__dirname, '..', 'helpers', 'media', 'volume.ps1'));
 
 const SAMPLE_MS = 2000;
+/** Failure reasons logged once each, so a broken read does not flood the log. */
+const MAX_LOGGED_REASONS = 32;
 // Generous on purpose: on a loaded laptop a bare `powershell.exe` start alone
 // was measured at 5-8 s (endpoint security scanning the spawn), and volume.ps1
 // adds its C# interop load on top.
@@ -118,7 +131,7 @@ function runVolume(action, level, execFileImpl = execFile) {
 }
 
 /**
- * Parses now-playing.ps1's `get` stdout into {title, artist, appId, isPlaying}
+ * Parses the worker's 'media' answer into {title, artist, appId, isPlaying}
  * or null. Null covers every "nothing to show" case alike (no session,
  * malformed output) - same one-shape-for-unknown rule gpu.js's parseGpu uses.
  * @param {string} stdout
@@ -352,14 +365,16 @@ function runDarwinVolume(action, level, execFileImpl = execFile) {
 }
 
 /**
- * One-shot now-playing sample. Resolves null when unsupported or no session.
- * @param {{ platform?: string, execFile?: Function, log?: Function }} [deps]
+ * One-shot now-playing sample. Resolves null when unsupported or no session;
+ * on Windows it rejects with the reason when the poll worker has no answer.
+ * @param {{ platform?: string, execFile?: Function, log?: Function,
+ *   query?: (name: string) => Promise<string> }} [deps]
  */
 async function sampleMedia(deps = {}) {
   const platform = resolveMediaPlatform(deps);
   if (platform === 'darwin') return sampleDarwinMedia(deps);
-  if (platform !== 'win32') return null;
-  return parseNowPlaying(await runNowPlaying('get', deps.execFile || execFile));
+  if (platform !== 'win32' || typeof deps.query !== 'function') return null;
+  return parseNowPlaying(await deps.query('media'));
 }
 
 /**
@@ -477,10 +492,13 @@ class MediaSampler {
     this.latest = null;
     this.latestKey = '';
     this.busy = false;
+    this.log = deps.log || defaultLog;
+    this.loggedReasons = new Set();
   }
 
   start() {
     if (this.timer) return;
+    this.latestKey = ''; // whoever just started watching gets the first sample, changed or not
     this.timer = setInterval(() => this.tick(), this.intervalMs);
     if (this.timer.unref) this.timer.unref();
     this.tick();
@@ -495,7 +513,7 @@ class MediaSampler {
     if (this.busy) return;
     this.busy = true;
     try {
-      const sample = await sampleMedia(this.deps);
+      const sample = await this.read();
       const key = JSON.stringify(sample);
       if (key !== this.latestKey) {
         this.latestKey = key;
@@ -507,12 +525,27 @@ class MediaSampler {
     }
   }
 
+  /** One sample; a failed read is logged once per reason and counts as "nothing playing". */
+  async read() {
+    try {
+      return await sampleMedia(this.deps);
+    } catch (err) {
+      const reason = (err && err.message) || String(err);
+      if (!this.loggedReasons.has(reason) && this.loggedReasons.size < MAX_LOGGED_REASONS) {
+        this.loggedReasons.add(reason);
+        this.log(`now-playing read failed: ${reason}`);
+      }
+      return null;
+    }
+  }
+
   current() {
     return this.latest;
   }
 }
 
 module.exports = {
+  unpackedPath,
   sampleMedia,
   parseNowPlaying,
   parseDarwinRunningPlayers,

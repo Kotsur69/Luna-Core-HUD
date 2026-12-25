@@ -39,12 +39,29 @@ const AGENT_MIN_GAP_MS = 45;
 // on the same physical key still vary a little take to take.
 const USER_JITTER = 0.08;
 
+// An open AudioContext mixes silence for as long as it runs: 3 to 9 % of a
+// core across the renderer, GPU and audio processes, from the first output
+// chunk until LunaCore quits. Long enough not to land between two keystrokes
+// of somebody typing, because waking the audio device takes a moment.
+export const IDLE_SUSPEND_MS = 10000;
+let idleTimer = null;
+let resting = false; // suspend() was asked for; ctx.state says so only later
+
 /** Lazily creates the single AudioContext - must happen on a user gesture
  * (a real keypress qualifies) or Chromium's autoplay policy leaves it
- * suspended forever. */
+ * suspended forever. Every sound comes through here, so it also wakes the
+ * context and puts off its next rest. */
 function audioCtx() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') ctx.resume();
+  if (resting || ctx.state === 'suspended') {
+    resting = false;
+    ctx.resume();
+  }
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    resting = true;
+    ctx.suspend();
+  }, IDLE_SUSPEND_MS);
   return ctx;
 }
 

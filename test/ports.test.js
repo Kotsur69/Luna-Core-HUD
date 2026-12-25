@@ -255,3 +255,32 @@ test('PortWatcher reports scan failures via log instead of swallowing or throwin
   assert.deepEqual(updates, []);
   assert.deepEqual(logs, ['port scan failed: lsof ENOENT']);
 });
+
+// ---- the periodic scan through the poll worker ------------------------------
+
+test('scanPortsVia asks the worker for ports and tags system rows', async () => {
+  const { scanPortsVia } = require('../src/ports');
+  const asked = [];
+  const rows = await scanPortsVia(async (name) => {
+    asked.push(name);
+    return JSON.stringify([
+      { port: 3000, procId: 11, name: 'node', addr: '127.0.0.1' },
+      { port: 135, procId: 12, name: 'svchost', addr: '0.0.0.0' },
+    ]);
+  });
+  assert.deepEqual(asked, ['ports']);
+  assert.deepEqual(rows.map((r) => [r.port, r.system]), [[135, true], [3000, false]]);
+});
+
+test('PortWatcher emits the first scan after every start, changed or not', async () => {
+  const { PortWatcher } = require('../src/ports');
+  const seen = [];
+  const watcher = new PortWatcher((ports) => seen.push(ports), 60000, { scan: async () => [{ port: 3000 }] });
+  for (let i = 0; i < 2; i += 1) {
+    watcher.start();
+    await new Promise(setImmediate);
+    await watcher.tick(); // unchanged: no second emit
+    watcher.stop();
+  }
+  assert.equal(seen.length, 2);
+});

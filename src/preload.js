@@ -278,6 +278,10 @@ contextBridge.exposeInMainWorld('lunacore', {
    *  reason is 'notRepo' | 'noCommits' | 'noSession' | 'outside' | 'gitFailed' | null. */
   getFileDiff: (sessionId, file) => ipcRenderer.invoke('files:diff', { sessionId, file }),
 
+  /** Tells main which system feeds are on screen: the full list, out of 'ports', 'gpu'
+   *  and 'media'. Main samples only those (src/feedgate.js). */
+  watchFeeds: (names) => ipcRenderer.send('feeds:watch', names),
+
   // --- 7B: localhost port tracker ---
   /** List of listening ports: [{ port, procId, name }]. */
   onPorts: (callback) => {

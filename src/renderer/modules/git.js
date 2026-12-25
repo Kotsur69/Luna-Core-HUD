@@ -20,6 +20,7 @@ import { t, pulse } from './util.js';
 import { onLangChange } from './bus.js';
 import { defineWidget } from './registry.js';
 import { beginListUpdate, endListUpdate } from './flip.js';
+import { everyVisible } from './visibletimer.js';
 
 // Slow enough to be free, often enough that a glance is worth trusting.
 const REFRESH_MS = 120000;
@@ -27,7 +28,6 @@ const REFRESH_MS = 120000;
 // null = nothing loaded yet.
 let rows = null;
 let loading = false;
-let timer = null;
 
 // Paths currently mid-fetch, so the button can say so and refuse a second one.
 const fetching = new Set();
@@ -288,12 +288,11 @@ defineWidget({
     if (!rows) load();
 
     // The timer belongs to the mount: an unmounted panel has no reason to keep
-    // spawning git processes.
-    timer = setInterval(load, REFRESH_MS);
+    // spawning git processes. Neither has a window nobody can see.
+    const stopRefresh = everyVisible(load, REFRESH_MS);
 
     return () => {
-      clearInterval(timer);
-      timer = null;
+      stopRefresh();
       offLang();
       els = null;
     };
