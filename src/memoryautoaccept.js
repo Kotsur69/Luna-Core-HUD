@@ -70,7 +70,7 @@ const { readDoc, writeAtomic } = require('./projectsync');
 const { GLOBAL, checkRecord, splitKey } = require('./memoryrecord');
 const { scan, removeRecord } = require('./memorystore');
 const { CANDIDATE_TYPES, nearDuplicate, sourceNotes, withNote, captureScore, scoreLane, AUTO_SAVE_FROM } = require('./memoryextract');
-const { DAY_MS, SCORE_SWITCH } = require('./memorylog');
+const { DAY_MS, SCORE_SWITCH, JUDGED_BY } = require('./memorylog');
 
 /** Decisions a type needs in the window before its switch is offered. */
 const AUTO_MIN_DECISIONS = 20;
@@ -264,6 +264,8 @@ function typeStats(events, now) {
     // An edit may be older than the window its approval falls in.
     if (e.ev === 'edited') editedKeys.add(e.key);
     if (e.at < since || !e.type) continue;
+    // "Let Opus decide" (src/memoryjudge.js): a model's yes is no evidence of what the user approves.
+    if (e.by === JUDGED_BY) continue;
     if (e.ev === 'approved') {
       bump(e.type, 'approved');
       if (editedKeys.has(e.key)) bump(e.type, 'edited');

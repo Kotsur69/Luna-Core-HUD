@@ -53,6 +53,8 @@ function memoryPaths(configDir) {
     recall: path.join(configDir, 'memory-recall.local.json'),
     // The Sleep Pass's weekly opt-in and last runs (src/memoryconsolidate.js); this PC only, never synced.
     consolidate: path.join(configDir, 'memory-consolidate.local.json'),
+    // "Let Opus decide": its daily switch and its decisions with their undo (src/memoryjudgestore.js); this PC only.
+    judge: path.join(configDir, 'memory-judge.local.json'),
   };
 }
 

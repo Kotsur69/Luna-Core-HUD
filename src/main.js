@@ -316,6 +316,10 @@ const { enforceAutoOff: enforceMemoryAutoOff, recentAutoOffs: recentMemoryAutoOf
 const { createScanner: createMemoryScanner, createJobLock: createMemoryJobLock, SCAN_MODEL: MEMORY_SCAN_MODEL, SCAN_TIMEOUT_MS: MEMORY_SCAN_TIMEOUT_MS } = require('./memoryscan');
 const { createChecker: createMemoryChecker, CHECK_MODEL: MEMORY_CHECK_MODEL, CHECK_TIMEOUT_MS: MEMORY_CHECK_TIMEOUT_MS } = require('./memorycheck');
 const { registerMemoryBrainIpc } = require('./memorybrainipc');
+// "Let Opus decide": one click (or once a day) settles the memory inbox.
+const { createJudge: createMemoryJudge, createJudgeSchedule: createMemoryJudgeSchedule, JUDGE_MODEL: MEMORY_JUDGE_MODEL, JUDGE_TIMEOUT_MS: MEMORY_JUDGE_TIMEOUT_MS } = require('./memoryjudge');
+const { createJudgeStore: createMemoryJudgeStore } = require('./memoryjudgestore');
+const { registerMemoryJudgeIpc } = require('./memoryjudgeipc');
 const {
   createConsolidator: createMemoryConsolidator,
   createConsolidationSchedule: createMemoryConsolidationSchedule,
@@ -338,6 +342,8 @@ let handbackScanner = null;
 let memoryDecay = null;
 // The Sleep Pass's opt-in weekly timer (src/memoryconsolidate.js): set in registerIpc().
 let memoryConsolidateSchedule = null;
+// "Let Opus decide": its opt-in daily timer (src/memoryjudge.js), set in registerIpc().
+let memoryJudgeSchedule = null;
 // The notification hub (src/hubipc.js): set in registerIpc(), its done
 // provider joins the config sync.
 let hubApi = null;
@@ -4152,6 +4158,34 @@ function registerIpc() {
     },
   });
   memoryConsolidateSchedule = createMemoryConsolidationSchedule({ consolidator: memoryConsolidator });
+  // "Let Opus decide" (src/memoryjudge.js): no tools, or read-only ones in the project's folder for the doubtful few.
+  const memoryJudgeStore = createMemoryJudgeStore({ file: () => memoryPaths(userDir()).judge });
+  const memoryJudge = createMemoryJudge({
+    dir: () => memoryPaths(userDir()).dir,
+    run: ({ prompt, cwd }) =>
+      runMemoryJob({
+        prompt,
+        model: MEMORY_JUDGE_MODEL,
+        lean: true,
+        readOnly: Boolean(cwd),
+        cwd: cwd || null,
+        stdin: true,
+        env: withClaudeOnPath(buildSessionEnv(process.env, {})),
+        timeoutMs: MEMORY_JUDGE_TIMEOUT_MS,
+      }),
+    store: memoryJudgeStore,
+    // The reasons Opus gives are read by the user: in the language of the window.
+    lang: () => readUiPrefs().lang,
+    roots: memoryRoots,
+    log: { add: (event) => memoryLogOf().add(event), read: () => memoryLogOf().read() },
+    lock: memoryJobLock,
+    onProgress: () => send('memory:changed', {}),
+    onWritten: () => {
+      if (memorySync) memorySync.soon();
+    },
+  });
+  memoryJudgeSchedule = createMemoryJudgeSchedule({ judge: memoryJudge, store: memoryJudgeStore });
+  registerMemoryJudgeIpc({ ipcMain, judge: memoryJudge, store: memoryJudgeStore });
   registerMemoryBrainIpc({
     consolidator: memoryConsolidator,
     ipcMain,
@@ -5062,6 +5096,7 @@ app.whenReady().then(() => {
     });
     memoryDecay.start();
     if (memoryConsolidateSchedule) memoryConsolidateSchedule.start();
+    if (memoryJudgeSchedule) memoryJudgeSchedule.start();
   }
   if (!probing) {
     orchestraStore.migrateLegacy((raw) => legacyRunProject(orchestraCtx, raw));
@@ -5262,6 +5297,7 @@ app.on('window-all-closed', () => {
   if (memoryCapture) memoryCapture.stop();
   if (memoryDecay) memoryDecay.stop();
   if (memoryConsolidateSchedule) memoryConsolidateSchedule.stop();
+  if (memoryJudgeSchedule) memoryJudgeSchedule.stop();
   intakeServer.stop().catch(() => {});
   if (memoryReader) memoryReader.close();
   sessions.clear();

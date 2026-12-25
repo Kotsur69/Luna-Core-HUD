@@ -535,6 +535,29 @@ function createVectorStore({ file, embedder, onChange = () => {} }) {
   };
 }
 
+/**
+ * The vectors `records` have right now, each with the text it was made of. A
+ * decision about a list groups with these, never with vectors that appeared
+ * since (the store fills in the background): it removes the near-duplicates
+ * that were folded when the list was made, and no other memory.
+ * @param {[string, object][]} records memorystore.scan().records
+ * @param {Function|null} lookup vectorLookup() of the store
+ * @returns {(record: object) => ArrayLike<number>|undefined}
+ */
+function vectorSnapshot(records, lookup) {
+  const seen = new Map();
+  if (lookup) {
+    for (const [key, r] of records) {
+      const vec = lookup(r);
+      if (vec) seen.set(key, { text: docText(r), vec });
+    }
+  }
+  return (record) => {
+    const hit = seen.get(`${record.project}/${record.id}`);
+    return hit && hit.text === docText(record) ? hit.vec : undefined;
+  };
+}
+
 module.exports = {
   createEmbedder,
   createVectorStore,
@@ -545,6 +568,7 @@ module.exports = {
   cosine,
   semanticDuplicate,
   vectorLookup,
+  vectorSnapshot,
   setSharedVectorStore,
   sharedVectorStore,
   encodeVector,

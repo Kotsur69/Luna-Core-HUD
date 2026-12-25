@@ -32,6 +32,7 @@ import { createTodoFlow, todoButton, todoReasonKey } from './memorytodoform.js';
 import { statsLine, captureLine, searchLine, flagLine, graveLine } from './memoryinboxlines.js';
 import { createCheckFlow, checkReasonKey } from './memorycheckview.js';
 import { createConsolidateFlow } from './memoryconsolidateview.js';
+import { createJudgeFlow } from './memoryjudgeview.js';
 import { createOriginDrawer } from './memoryorigin.js';
 import { memorySearchBlock } from './memorysearchview.js';
 
@@ -87,6 +88,8 @@ const todo = createTodoFlow(flowHooks);
 const check = createCheckFlow(flowHooks);
 /** The Sleep Pass on the All memories tab (memoryconsolidateview.js). */
 const consolidate = createConsolidateFlow(flowHooks);
+/** "Let Opus decide" over the inbox (memoryjudgeview.js). */
+const judge = createJudgeFlow(flowHooks);
 /** The origin-session drawer (C key, memoryorigin.js): read only, beside the inbox and review lists. */
 const origin = createOriginDrawer({ call: (...args) => call(...args), onClosed: () => load(selected === null ? undefined : selected) });
 
@@ -248,7 +251,8 @@ function entry(item) {
         }),
       );
     }
-    card.append(...notes(item), scoreNote(item));
+    const question = judge.note(item.key);
+    card.append(...(question ? [el('p', 'mem-inbox__note mem-inbox__note--warn', question)] : []), ...notes(item), scoreNote(item));
     if (item.source) card.append(el('p', 'hint', item.source));
     const off = busy.has(item.key);
     const approve = button('port-btn mem-inbox__btn mem-inbox__btn--approve', t('mem.inbox.approve'), () => decide(item.key, 'memoryInboxApprove'));
@@ -607,13 +611,16 @@ function render(res, review, all, graves, focusKey, focusIndex, focusTab) {
   const finder = typeof window.lunacore.memorySearch === 'function' ? memorySearchBlock() : null;
   const typing = finder && finder.contains(document.activeElement) ? document.activeElement : null;
   const caret = typing && typeof typing.selectionStart === 'number' ? [typing.selectionStart, typing.selectionEnd] : null;
-  overlay.body.replaceChildren(bar, ...(finder ? [finder] : []), tab === 'inbox' || tab === 'review' ? origin.wrap(panel) : panel, ...(autoPart ? [autoPart] : []), foot, ...(stats ? [el('p', 'hint', stats)] : []), ...(searchNote ? [searchNote] : []), ...(keys ? [keys] : []));
+  const judging = tab === 'inbox' ? judge.block({ waiting, locked: editing !== null }) : null;
+  const judgeFocus = judge.focused();
+  overlay.body.replaceChildren(bar, ...(finder ? [finder] : []), ...(judging ? [judging] : []), tab === 'inbox' || tab === 'review' ? origin.wrap(panel) : panel, ...(autoPart ? [autoPart] : []), foot, ...(stats ? [el('p', 'hint', stats)] : []), ...(searchNote ? [searchNote] : []), ...(keys ? [keys] : []));
   const selectedTab = bar.querySelector('[aria-selected="true"]');
   if (focusTab) selectedTab.focus();
   else if (typing && typing.isConnected) {
     typing.focus();
     if (caret) typing.setSelectionRange(caret[0], caret[1]);
   }
+  else if (judging && judgeFocus) judge.refocus(judging, judgeFocus);
   else if (list && (focusKey !== undefined || focusIndex !== undefined)) refocus(list, focusKey, focusIndex || 0, selectedTab);
 }
 
@@ -625,18 +632,20 @@ let loadSeq = 0;
 /** Reads both lists and repaints. `focusKey` / `focusIndex` / `focusTab` say where the keyboard focus goes. */
 async function load(focusKey, focusIndex, focusTab) {
   const seq = ++loadSeq;
-  const [res, review, all, graves, checks, sleep] = await Promise.all([
+  const [res, review, all, graves, checks, sleep, judged] = await Promise.all([
     call('memoryInbox'),
     call('memoryReview'),
     tab === 'all' ? call('memoryList', brainProject) : Promise.resolve(null),
     call('memoryGraveyard'),
     call('memoryCheckStatus'),
     tab === 'all' ? call('memoryConsolidateStatus', brainProject) : Promise.resolve(null),
+    call('memoryJudgeStatus'),
   ]);
   // Only the newest read paints: an older answer arriving late must not undo its focus.
   if (seq !== loadSeq || !overlay || !overlay.isOpen()) return;
   check.setStatus(checks);
   consolidate.setStatus(sleep);
+  judge.setStatus(judged);
   if (!res || !res.ok || !Array.isArray(res.items)) {
     overlay.body.replaceChildren(el('p', 'hint is-fail', t('mem.inbox.err.load')));
     return;
@@ -847,6 +856,7 @@ export async function openMemoryInbox() {
         mergeDrafts.clear();
         todo.reset();
         check.reset();
+        judge.reset();
         origin.close();
         confirming = null;
         selected = null;

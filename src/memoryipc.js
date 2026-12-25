@@ -90,7 +90,7 @@ const graveyard = require('./memorygraveyard');
 const { cleanDraft, todoProjectFor, draftFor, moveToTodo } = require('./memorytodo');
 const { cachedChanges, currentChanges } = require('./memorychanges');
 const { exportAll } = require('./memoryexport');
-const { sharedVectorStore, vectorLookup, docText } = require('./memoryembed');
+const { sharedVectorStore, vectorLookup, vectorSnapshot } = require('./memoryembed');
 const { rememberRejected, forgetSimilar } = require('./memoryshield');
 
 /** The window of the approval-rate line under the inbox. */
@@ -219,28 +219,15 @@ function registerMemoryIpc({
   /** A memory's cached vector right now: the conflict list (a pair is settled only as listed). */
   const vectorOf = () => vectorLookup(store());
   /**
-   * The vectors the inbox was last listed with, per key, with the text each was
-   * made of. A decision groups with these, never with vectors that appeared
-   * since (the store fills in the background): approving or rejecting an entry
-   * removes the twins the inbox showed folded into it, and no other memory.
-   * @type {Map<string, {text: string, vec: Float32Array}>}
+   * The vectors the inbox was last listed with (memoryembed.vectorSnapshot):
+   * approving or rejecting an entry removes the twins the inbox showed folded
+   * into it, and no other memory.
    */
-  let listed = new Map();
+  let listed = vectorSnapshot([], null);
   const snapshot = (records) => {
-    const lookup = vectorOf();
-    const next = new Map();
-    if (lookup) {
-      for (const [key, r] of records) {
-        const vec = lookup(r);
-        if (vec) next.set(key, { text: docText(r), vec });
-      }
-    }
-    listed = next;
+    listed = vectorSnapshot(records, vectorOf());
   };
-  const listedVectorOf = (record) => {
-    const seen = listed.get(`${record.project}/${record.id}`);
-    return seen && seen.text === docText(record) ? seen.vec : undefined;
-  };
+  const listedVectorOf = (record) => listed(record);
   /**
    * Writes an inbox decision to the memory log. Only a rejected title is kept: it goes back to the extractor.
    * A rejection (an inbox reject, an auto-accept undone) also goes to the shield, in the background;

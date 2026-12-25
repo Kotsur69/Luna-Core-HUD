@@ -52,7 +52,7 @@ const path = require('path');
 const { readDoc, writeAtomic } = require('./projectsync');
 const { MACHINE_RE } = require('./missionledgersync');
 const { GLOBAL, validProject, splitKey, cleanLine } = require('./memoryrecord');
-const { openDisputes, MAX_REJECTED_TITLES, DAY_MS } = require('./memorylog');
+const { openDisputes, standingRejections, MAX_REJECTED_TITLES, DAY_MS } = require('./memorylog');
 const { scrub } = require('./hostscrub');
 const { readCounts, RECENT_READ_DAYS } = require('./memoryuse');
 
@@ -191,9 +191,9 @@ function collectSignals(events, now, peers = []) {
   const since = now - SIGNAL_DAYS * DAY_MS;
   const rejected = [];
   const seen = new Set();
-  for (let i = events.length - 1; i >= 0 && rejected.length < MAX_REJECTED; i--) {
-    const e = events[i];
-    const parts = e.ev === 'rejected' ? splitKey(e.key) : null;
+  for (const e of standingRejections(events)) {
+    if (rejected.length >= MAX_REJECTED) break;
+    const parts = splitKey(e.key);
     const title = parts ? clip(e.title, MAX_SIGNAL_TITLE) : '';
     if (!title || !validAt(e.at) || seen.has(`${parts.project}\n${title}`)) continue;
     seen.add(`${parts.project}\n${title}`);
@@ -360,9 +360,8 @@ function peerSignals() {
 function notWantedTitles(events, project, peers = peerSignals(), max = MAX_REJECTED_TITLES) {
   const wanted = (p) => p === project || p === GLOBAL;
   const all = [];
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    const parts = e.ev === 'rejected' && e.title ? splitKey(e.key) : null;
+  for (const e of standingRejections(events)) {
+    const parts = e.title ? splitKey(e.key) : null;
     if (parts && wanted(parts.project)) all.push({ title: e.title, at: Number(e.at) || 0, order: all.length });
   }
   for (const p of peers) {

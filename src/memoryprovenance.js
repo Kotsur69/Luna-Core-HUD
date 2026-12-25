@@ -43,10 +43,19 @@ const SOURCE_FORMS = [
   { kind: 'session', re: /^captured from session ([A-Za-z0-9-]+) on (.+?)(?:, |$)/ },
   { kind: 'session', re: /^proposed in session ([A-Za-z0-9-]+) on (.+?)(?:, |$)/ },
   { kind: 'godmode', re: /^captured from God Mode run (\S+) on (.+?)(?:, |$)/ },
-  { kind: 'merged', re: /^merged by hand from ([a-z0-9-]+) and ([a-z0-9-]+)/ },
+  { kind: 'merged', re: /^merged by (?:hand|Opus) from ([a-z0-9-]+) and ([a-z0-9-]+)/ },
   { kind: 'auto-memory', re: /^claude auto-memory(?:, session ([A-Za-z0-9-]+))?/ },
 ];
 const AUTO_ACCEPTED_NOTE = ', auto-accepted';
+/** The end of the source of a memory "Let Opus decide" approved (src/memoryjudge.js), and how its merges begin. */
+const JUDGED_NOTE = ', approved by Opus';
+const JUDGED_MERGE_RE = /^merged by Opus from /;
+
+/**
+ * Whether a memory was confirmed by "Let Opus decide", not by the user.
+ * @param {string|null|undefined} source
+ */
+const judgedSource = (source) => typeof source === 'string' && (source.includes(JUDGED_NOTE) || JUDGED_MERGE_RE.test(source));
 
 /**
  * A memory's source line read apart.
@@ -442,6 +451,8 @@ async function originSnippet({ record, transcriptsDir = null, runsDir = null, ag
 module.exports = {
   provenance,
   sourceOf,
+  judgedSource,
+  JUDGED_NOTE,
   timelineOf,
   chainTree,
   originSnippet,

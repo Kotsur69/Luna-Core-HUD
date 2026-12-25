@@ -31,7 +31,7 @@
 
 const { GLOBAL, TYPES, checkRecord, splitKey, keyOf, scoreOf, finalScore, byFinalScore } = require('./memoryrecord');
 const { scan, writeRecord, removeRecord } = require('./memorystore');
-const { nearDuplicate, sourceNotes, withoutSuggestedGlobal } = require('./memoryextract');
+const { nearDuplicate, sourceNotes, withNote, withoutSuggestedGlobal } = require('./memoryextract');
 const { supersededKeys } = require('./memoryreview');
 const { conflictedKeys } = require('./memoryconflict');
 
@@ -197,15 +197,17 @@ function findPending(dir, key, vectorOf = null) {
  * @param {string} today YYYY-MM-DD
  * @param {(event: string, record: object) => void} [decided] called once the
  *   decision is on disk, with 'approved' and the entry as it was (phase 5: the memory log)
- * @param {{vectorOf?: Function|null}} [opts] the lookup the listing grouped with (groupPending)
+ * @param {{vectorOf?: Function|null, label?: string}} [opts] vectorOf = the lookup the listing
+ *   grouped with (groupPending); label = a note for the end of its source ("who approved it",
+ *   when it was not the user: src/memoryjudge.js)
  * @returns {{ok: true, key: string, removed: string[]}|{ok: false, reason: string}}
  */
-function approve(dir, key, today, decided = () => {}, { vectorOf = null } = {}) {
+function approve(dir, key, today, decided = () => {}, { vectorOf = null, label = '' } = {}) {
   const found = findPending(dir, key, vectorOf);
   if (!found.record) return { ok: false, reason: found.reason };
   // The score the inbox showed for the group stays with the memory: its twins are deleted next.
   const entry = withGroupScore(found.record, found.twins);
-  writeRecord(dir, { ...entry, confidence: 'confirmed', last_verified: today });
+  writeRecord(dir, { ...entry, confidence: 'confirmed', last_verified: today, ...(label ? { source: withNote(entry.source, label) } : {}) });
   for (const other of found.others) removeRecord(dir, other);
   decided('approved', entry);
   return { ok: true, key, removed: found.others };
@@ -288,4 +290,4 @@ function makeGlobal(dir, key) {
   return { ok: true, key: keyOf(res.record) };
 }
 
-module.exports = { listInbox, pendingCount, approve, reject, update, makeGlobal, groupPending, isPending, TYPES, MAX_ITEMS };
+module.exports = { listInbox, pendingCount, approve, reject, update, makeGlobal, groupPending, similarConfirmed, isPending, TYPES, MAX_ITEMS };

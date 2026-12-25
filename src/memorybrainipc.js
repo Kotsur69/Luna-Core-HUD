@@ -63,7 +63,7 @@ const { scan } = require('./memorystore');
 const { supersededKeys, reviewList } = require('./memoryreview');
 const { resolveConflict, findConflicts, findPairs, pairId, conflictedKeys, mergePair, buildMergePrompt, parseMergeAnswer, KEEP } = require('./memoryconflict');
 const { sharedVectorStore, vectorLookup } = require('./memoryembed');
-const { provenance, originSnippet, sourceOf } = require('./memoryprovenance');
+const { provenance, originSnippet, sourceOf, judgedSource } = require('./memoryprovenance');
 const { promptSafe } = require('./memoryscan');
 const { scrub } = require('./hostscrub');
 const { restore } = require('./memorydecay');
@@ -128,6 +128,7 @@ function listItems(records, project, gone, usage = NO_USAGE, checks = new Map())
         // Shown inline: where it came from, and whether a person or the auto-accept switch confirmed it.
         source: r.source || null,
         autoAccepted: sourceOf(r.source).autoAccepted,
+        judged: judgedSource(r.source),
         ...scoreOf(r),
         // Computed, never stored: {score: 0-100|null, parts: {usefulness, confidence, usage, penalties}}.
         final: finalScore(r, { reads, today: usage.today, conflicted: conflicted.has(key), disputed }),
