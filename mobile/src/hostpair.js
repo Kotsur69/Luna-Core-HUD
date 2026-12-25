@@ -67,11 +67,18 @@ export async function proofOf(secret, purpose, req) {
 /** A scanned text -> {origin, host, secret} or null. */
 export const readPairLink = (text) => canon.parsePairLink(text);
 
-/** Takes a passkey no host stored off the phone again, where the browser can (Safari 26+). */
+/** Takes a passkey no host stored, or one that was replaced, off the phone again, where the browser can (Safari 26+). */
 function forgetPasskey(credentialId) {
   const signal = globalThis.PublicKeyCredential && PublicKeyCredential.signalUnknownCredential;
   if (typeof signal !== 'function') return;
   Promise.resolve(signal.call(PublicKeyCredential, { rpId: location.hostname, credentialId })).catch(() => {});
+}
+
+/** The new passkey takes over; the one this phone used for the host until now has no use left. */
+async function keepPasskey(host, credentialId) {
+  const before = await pairedCredential(host);
+  await idb.put(pairedKey(host), credentialId);
+  if (before && before !== credentialId) forgetPasskey(before);
 }
 
 /** Step 1: a new passkey for this host. Call from a user gesture (iOS). */
@@ -123,7 +130,7 @@ export async function pairWithHost({ cloud, host, label, onCode, isCancelled = (
     const row = await cloud.pairRead(id).catch(() => null);
     if (!row) continue;
     if (row.status === 'confirmed' || row.status === 'rejected') {
-      if (row.status === 'confirmed') await idb.put(pairedKey(host), credentialId);
+      if (row.status === 'confirmed') await keepPasskey(host, credentialId);
       return row.status;
     }
     if (!revealed && typeof row.host_nonce === 'string' && NONCE_RE.test(row.host_nonce)) {
@@ -174,7 +181,7 @@ export async function pairByCode({ cloud, host, secret, label: device, onCode, i
       continue;
     }
     if (row.status === 'confirmed' && row.host_nonce === answer) {
-      await idb.put(pairedKey(host), credentialId);
+      await keepPasskey(host, credentialId);
       return 'confirmed';
     }
     // 'confirmed' without the host's proof was not written by that host.

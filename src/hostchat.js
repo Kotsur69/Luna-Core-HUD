@@ -25,6 +25,10 @@
 // full HUD, to listeners (onEvent) that show the session as a read-only tab.
 // An unanswered approval waits forever unless the session was started with
 // approvalTimeout (minutes): then it is denied after that long.
+//
+// chat.resume names only the session: its repo and options come from the host's
+// own list (src/hostsessions.js), which outlives a restart. The payload's
+// repoId counts only for a session that list does not hold.
 // ============================================================================
 
 'use strict';
@@ -35,6 +39,7 @@ const path = require('path');
 const readline = require('readline');
 const { clip, cleanCard, RESULT_BYTES } = require('./hostevents');
 const { scrub } = require('./hostscrub');
+const { createKnownSessions } = require('./hostsessions');
 const { defaultShell, killTree: platformKillTree, isValidPid, resolvePlatform } = require('./platform');
 const { resolveLoginShellPath, hydrateProcessPath, macFallbackPaths, mergePathEntries } = require('./shellPath');
 
@@ -43,7 +48,6 @@ const MAX_PROMPT = 20000;
 const MAX_TIMEOUT_MIN = 24 * 60;
 const KILL_GRACE_MS = 5000;
 const CLOSE_GRACE_MS = 2000;
-const MAX_KNOWN = 50;
 const MAX_PREVIEW_LINES = 40;
 // Never agy (Antigravity): a live session needs claude's stream-json input and
 // output and its --permission-prompt-tool approval protocol; agy has neither,
@@ -415,6 +419,7 @@ function permissionResponse(requestId, decision, { input, suggestions, message }
  *   randomUUID: () => string,
  *   notify?: (kind: 'approval'|'done'|'failed', info: {sessionId: string, key: string}) => void,
  *   onSessionsChanged?: () => void,          the heartbeat lists live sessions
+ *   known?: {get: Function, put: Function},  src/hostsessions.js: what chat.resume needs of past sessions
  *   setTimer?: Function, clearTimer?: Function,
  *   log?: (line: string) => void,
  *   maxSessions?: number,
@@ -441,16 +446,9 @@ function createHostChat(deps) {
   const changed = guard(deps.onSessionsChanged || (() => {}), 'onSessionsChanged');
   /** sessionId -> live session */
   const live = new Map();
-  /** sessionId -> {repoId, model, mode, approvalTimeoutMs}: what chat.resume needs, newest last */
-  const known = new Map();
+  const known = deps.known || createKnownSessions();
   /** HUD tab listeners: (sessionId, kind, data, meta) */
   const listeners = new Set();
-
-  function remember(sessionId, info) {
-    known.delete(sessionId);
-    known.set(sessionId, info);
-    while (known.size > MAX_KNOWN) known.delete(known.keys().next().value);
-  }
 
   function emit(s, kind, data) {
     deps.events.emit(s.id, kind, data);
@@ -650,7 +648,7 @@ function createHostChat(deps) {
       launch: deps.randomUUID().slice(0, 8),
     };
     live.set(sessionId, s);
-    remember(sessionId, { repoId, ...opts });
+    known.put(sessionId, { repoId, ...opts });
     // EPIPE / write-after-end on a dying child's stdin is an 'error' event: unhandled, it would take the host down.
     if (child.stdin && typeof child.stdin.on === 'function') child.stdin.on('error', (err) => log(`[hostchat] session ${sessionId} stdin: ${err.code || err.message}`));
     s.rl = readline.createInterface({ input: child.stdout });

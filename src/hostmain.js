@@ -301,6 +301,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   const { decideSetup, hostText, langOf, setupLine, confirmPairing, pairWindowText } = require('./hostsetup');
   const { createHostActions } = require('./hostactions');
   const { createHostChat } = require('./hostchat');
+  const { createKnownSessions } = require('./hostsessions');
   const { createHostEvents } = require('./hostevents');
   const { createHostPush } = require('./hostpush');
   const { needsHudHandlers } = require('./hostgodmode');
@@ -432,6 +433,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
         spawn,
         randomUUID,
         events,
+        known: createKnownSessions(paths.local('host-sessions.local.json')),
         platform: targetPlatform,
         env: hostEnv,
         // Only a project of this host's own list, under the repos root or host.local.json

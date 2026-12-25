@@ -47,12 +47,20 @@ test('pair links survive the round trip and nothing else is one', () => {
 
 // ---- the phone's own code against the host's, over one row ----
 
-/** What idb.js needs to keep the paired credential: one store, put only. */
-function fakeIndexedDB(kept) {
+/** One store for the whole file: idb.js keeps the database it opened first. */
+const kept = new Map();
+
+/** What idb.js needs to keep the paired credential: put and get. */
+function fakeIndexedDB() {
   const done = (req, result) => setImmediate(() => ((req.result = result), req.onsuccess && req.onsuccess()));
   const db = {
     transaction() {
-      const tx = { objectStore: () => ({ put: (v, k) => (kept.set(k, v), setImmediate(() => tx.oncomplete()), { result: k }) }) };
+      const tx = {
+        objectStore: () => ({
+          put: (v, k) => (kept.set(k, v), setImmediate(() => tx.oncomplete()), { result: k }),
+          get: (k) => (setImmediate(() => tx.oncomplete()), { result: kept.get(k) }),
+        }),
+      };
       return tx;
     },
   };
@@ -60,14 +68,15 @@ function fakeIndexedDB(kept) {
 }
 
 /** One pairing over an in-memory row. `meddle(row)` runs before each read by the phone. */
-async function pairOnce({ meddle = () => {}, confirm }) {
+async function pairOnce({ meddle = () => {}, confirm, already = null }) {
   const HOST = 'KT-NO-MMAZUR';
   const rpId = 'phone.example';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mobilehostpair-'));
   const keysPath = path.join(dir, 'keys.json');
-  const kept = new Map();
+  kept.clear();
+  if (already) kept.set(`hostkey:paired:${HOST}`, already);
   const before = globalThis.indexedDB;
-  globalThis.indexedDB = fakeIndexedDB(kept);
+  globalThis.indexedDB = fakeIndexedDB();
   let row = null;
   const client = {
     from: () => {
@@ -113,6 +122,28 @@ test('pairByCode against the host: same digits on both screens, key on both side
   assert.match(r.shown.phone, /^\d{6}$/);
   assert.equal(r.keys[0].publicKey, r.key.publicKey);
   assert.equal(r.kept, r.key.credentialId);
+});
+
+test('pairing again takes the passkey it replaces off the phone, and only once the new one is confirmed', async () => {
+  const forgotten = [];
+  const saved = { cred: globalThis.PublicKeyCredential, loc: globalThis.location };
+  globalThis.PublicKeyCredential = { signalUnknownCredential: async ({ credentialId }) => forgotten.push(credentialId) };
+  globalThis.location = { hostname: 'phone.example' };
+  try {
+    const again = await pairOnce({ already: 'b2xkLWNyZWRlbnRpYWw', confirm: async () => true });
+    assert.equal(again.result, 'confirmed');
+    assert.equal(again.kept, again.key.credentialId);
+    assert.deepEqual(forgotten, ['b2xkLWNyZWRlbnRpYWw']);
+
+    forgotten.length = 0;
+    const refused = await pairOnce({ already: 'b2xkLWNyZWRlbnRpYWw', confirm: async () => false });
+    assert.equal(refused.result, 'rejected');
+    assert.equal(refused.kept, 'b2xkLWNyZWRlbnRpYWw', 'the old pairing still works');
+    assert.deepEqual(forgotten, [refused.key.credentialId], 'the new passkey goes instead');
+  } finally {
+    globalThis.PublicKeyCredential = saved.cred;
+    globalThis.location = saved.loc;
+  }
 });
 
 test('pairByCode: a foreign nonce in the row gives other digits, and a second one is ignored', async () => {

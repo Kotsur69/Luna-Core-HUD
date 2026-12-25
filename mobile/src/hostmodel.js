@@ -166,3 +166,17 @@ export function sessionRepo(hosts, sessionId) {
   }
   return null;
 }
+
+/**
+ * The chat.resume payload. The host remembers where its own sessions ran; the
+ * repo id is for one it no longer knows. It goes along only when it is certain:
+ * from the heartbeat, else the one repo of that host with the remembered name.
+ * @param {object[]} hosts parsed hosts
+ * @param {{host: string, sessionId: string, label?: string, text: string}} chat
+ */
+export function resumePayload(hosts, { host: machine, sessionId, label, text }) {
+  const host = hosts.find((x) => x.machine === machine);
+  const named = host && label ? host.repos.filter((r) => r.name === label) : [];
+  const repo = sessionRepo(hosts, sessionId) || (named.length === 1 ? named[0] : null);
+  return { sessionId, ...(repo ? { repoId: repo.id } : {}), ...(text ? { prompt: text } : {}) };
+}

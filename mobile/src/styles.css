@@ -148,6 +148,15 @@ button { cursor: pointer; }
 }
 .badge[hidden] { display: none; }
 
+/* Opened without a network: the pages show what this phone keeps. */
+.offline-note {
+  margin: var(--space-3) calc(var(--safe-right) + var(--space-4)) 0 calc(var(--safe-left) + var(--space-4));
+  color: var(--warn);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .install-hint {
   display: flex;
   align-items: center;

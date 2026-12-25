@@ -22,7 +22,7 @@ import { snapRows } from '../snapmodel.js';
 import { usageCard } from './usage.js';
 import { when } from './snapshotview.js';
 import { createRunner } from './hostrun.js';
-import { pushState, enablePush } from '../push.js';
+import { pushState, enablePush, restorePush } from '../push.js';
 import { rememberLabel, readLabels } from '../sessionlabels.js';
 import { MODELS, MODES, TIMEOUTS, hostList, pickHost, cloneUrl, insertName, pickerNames, sessionList, sessionRepo, sessionLight, chatHash } from '../hostmodel.js';
 
@@ -57,6 +57,7 @@ export function mountHost(main, { cloud, toast }) {
   let hostName = readPick();
   let sessionsRaw = [];
   let usageRows = [];
+  let pushLost = false; // allowed, but the subscription is gone and could not be made again
   let seq = 0;
 
   // ---- static parts ----
@@ -150,7 +151,7 @@ export function mountHost(main, { cloud, toast }) {
     paintHosts();
     paintSessions();
     const ps = pushState();
-    pushBtn.hidden = ps === 'unsupported' || ps === 'unconfigured' || ps === 'granted';
+    pushBtn.hidden = ps === 'unsupported' || ps === 'unconfigured' || (ps === 'granted' && !pushLost);
   }
 
   // ---- actions ----
@@ -204,6 +205,7 @@ export function mountHost(main, { cloud, toast }) {
   pushBtn.addEventListener('click', async () => {
     try {
       const state = await enablePush(cloud);
+      if (state === 'granted') pushLost = false;
       toast(t(state === 'granted' ? 'pushOn' : 'pushDenied'), state !== 'granted');
     } catch {
       toast(t('pushFailed'), true);
@@ -221,6 +223,15 @@ export function mountHost(main, { cloud, toast }) {
     if (uRows.status === 'fulfilled') usageRows = uRows.value;
     if (sRows.status === 'fulfilled') sessionsRaw = sRows.value;
     if (hostRows.status !== 'fulfilled') toast(t('pullFailed'), true);
+    paint();
+    checkPush(); // not awaited: it can wait for the service worker
+  }
+
+  /** The button comes back when an allowed subscription is gone and could not be made again. */
+  async function checkPush() {
+    const lost = (await restorePush(cloud)) === 'failed';
+    if (lost === pushLost) return;
+    pushLost = lost;
     paint();
   }
 
