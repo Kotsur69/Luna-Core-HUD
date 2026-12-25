@@ -414,8 +414,12 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
     });
   }
 
-  /** Wipes this device's copy even when the server call fails (offline). */
-  async function logout() {
+  /**
+   * Wipes this device's copy even when the server call fails (offline).
+   * `keepQueued`: the session ended by itself, so nobody agreed to lose the
+   * writes still waiting; they stay, under this user's id, for the next login.
+   */
+  async function logout({ keepQueued = false } = {}) {
     generation++;
     try {
       await client.removeAllChannels().catch(() => {});
@@ -425,7 +429,7 @@ export function createCloud(config, { onPending = () => {}, onRejected = () => {
       await outboxLock;
       // The host session key goes first: wipe() also drops it from memory.
       await hostkey.wipe().catch(() => {});
-      await idb.clear();
+      await (keepQueued ? idb.clearExcept('out:') : idb.clear());
       try {
         localStorage.removeItem(PICK_KEY);
         localStorage.removeItem(PLACE_KEY);

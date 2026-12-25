@@ -13,7 +13,7 @@
 import { t } from './util.js';
 import { onLangChange } from './bus.js';
 
-const ERRORS = new Set(['notReady', 'failed']);
+const ERRORS = new Set(['notReady', 'notLoggedIn', 'failed']);
 
 let els = null;
 let state = { on: false, isDefault: false, machine: '' };
@@ -34,6 +34,7 @@ function render() {
   els.toggle.disabled = busy;
   els.status.textContent = statusText();
   // Off: the toggle comes first - the button never starts host mode by surprise.
+  els.pair.disabled = busy || !state.on;
   els.makeDefault.disabled = busy || !state.on || state.isDefault;
   els.makeDefault.textContent = t(state.isDefault ? 'setup.host.isDefault' : 'setup.host.makeDefault');
 }
@@ -71,9 +72,11 @@ export function mountHostModeSettings(root) {
   const toggle = root.querySelector('#setup-host-toggle');
   const status = root.querySelector('#setup-host-status');
   const makeDefault = root.querySelector('#setup-host-default');
-  if (!toggle || !status || !makeDefault || typeof api().hostMode !== 'function') return;
-  els = { toggle, status, makeDefault };
+  const pair = root.querySelector('#setup-host-pair');
+  if (!toggle || !status || !makeDefault || !pair || typeof api().hostMode !== 'function') return;
+  els = { toggle, status, makeDefault, pair };
   toggle.addEventListener('change', () => run(toggle.checked ? 'start' : 'stop'));
+  pair.addEventListener('click', () => run('pair'));
   makeDefault.addEventListener('click', () => run('make-default'));
   window.addEventListener('focus', poll);
   onLangChange(render);

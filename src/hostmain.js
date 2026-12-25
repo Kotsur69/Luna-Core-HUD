@@ -43,6 +43,11 @@ const LOGIN_CHECK_MS = 5000;
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const STOP_QUIT_TIMEOUT_MS = 2000;
+/** A HUD the headless host opened itself: it runs without the lock the host holds. */
+const BESIDE_FLAG = '--beside-host';
+const LOCK_RETRY_MS = 15 * 1000;
+/** main.js: a widget check God Mode runs next to the live HUD. It drives nothing. */
+const PROBE_FLAG = '--luna-probe';
 
 // ---- pure parts (test/hostmain.test.js) ------------------------------------
 
@@ -58,23 +63,30 @@ function isWatchdogLaunch(argv) {
   return Array.isArray(argv) && argv.includes(WATCHDOG_FLAG);
 }
 
+/** A launch meant to run next to the lock holder: a probe, or a HUD beside a headless host. */
+const runsBeside = (argv) => Array.isArray(argv) && (argv.includes(BESIDE_FLAG) || argv.includes(PROBE_FLAG));
+
 /**
- * What this process does at startup. A watchdog launch only starts the HUD
- * when no LunaCore holds the lock - it never opens a second copy.
+ * What this process does at startup. Without the lock it leaves: a second HUD
+ * would restore the same God Mode and Luna's Work runs and write the same
+ * files as the first. The lock holder answers for it (decideSecondInstance).
  */
-function decideBoot({ host, gotLock, watchdog = false }) {
-  if (!host) return watchdog && !gotLock ? 'quit' : 'hud';
-  return gotLock ? 'host' : 'quit';
+function decideBoot({ host, gotLock, beside = false }) {
+  if (host) return gotLock ? 'host' : 'quit';
+  return gotLock || beside ? 'hud' : 'quit';
 }
 
 /**
- * The lock holder's answer to a second launch.
- * @param {{mode: 'hud'|'host', argv: string[]}} s
- * @returns {'switch'|'make-default'|'ignore'}
+ * The lock holder's answer to a second launch. `headless`: a `--host` run,
+ * which has no window to show, so it opens a HUD beside itself.
+ * @param {{mode: 'hud'|'host', headless?: boolean, argv: string[]}} s
+ * @returns {'switch'|'make-default'|'show'|'open-hud'|'ignore'}
  */
-function decideSecondInstance({ mode, argv }) {
+function decideSecondInstance({ mode, headless = false, argv }) {
   const args = parseHostArgs(argv);
-  if (!args.host) return 'ignore';
+  // The watchdog only asks "are you running?"; it must never steal the focus.
+  if (!args.host && (isWatchdogLaunch(argv) || runsBeside(argv))) return 'ignore';
+  if (!args.host) return headless ? 'open-hud' : 'show';
   if (mode === 'hud') return 'switch';
   return args.makeDefault ? 'make-default' : 'ignore';
 }
@@ -265,7 +277,7 @@ function actionDeps({ cloud, repos, puts, configSync, after, env = jobEnv }) {
  */
 function startHost({ electron, machine, makeDefault = false, cloud: given = null, onStop = null, chatTabs = null, onDefaultSet = null, godmode = null, memory = null, platform: injectedPlatform = process.platform }) {
   const targetPlatform = resolvePlatform(injectedPlatform);
-  const { app, Tray, Menu, shell, dialog, powerSaveBlocker, nativeImage } = electron;
+  const { app, BrowserWindow, Tray, Menu, shell, dialog, powerSaveBlocker, nativeImage } = electron;
   const { execFile } = require('child_process');
   const paths = require('./paths');
   const { startCloud } = require('./cloudsync');
@@ -279,9 +291,12 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   const { createHostCommands } = require('./hostcommands');
   const { createHostRepos, readOwners, readChatDirs, readReposRoot } = require('./hostrepos');
   const { writeDefault, readDefault } = require('./hostdefault');
-  const { createHostAuth } = require('./hostauth');
+  const { createHostAuth, phoneSites } = require('./hostauth');
   const { createHostPairing, hasPairedPhone, forgetAll } = require('./hostpairing');
-  const { decideSetup, hostText, langOf, setupLine, confirmPairing } = require('./hostsetup');
+  const { createPairWindow } = require('./hostpairwindow');
+  const { encodeQr } = require('./qrcode');
+  const { pairLink } = require('./hostcanon');
+  const { decideSetup, hostText, langOf, setupLine, confirmPairing, pairWindowText } = require('./hostsetup');
   const { createHostActions } = require('./hostactions');
   const { createHostChat } = require('./hostchat');
   const { createHostEvents } = require('./hostevents');
@@ -302,7 +317,10 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
 
   const defaultFile = paths.local('host-default.local.json');
   const keysPath = paths.local('host-keys.local.json');
-  const lang = langOf(require('./uiprefs').readUiPrefs().lang || app.getLocale());
+  const prefs = require('./uiprefs').readUiPrefs();
+  const lang = langOf(prefs.lang || app.getLocale());
+  // Where the phone app lives. Read once: a new address needs host mode off and on.
+  const sites = phoneSites(prefs.pwaUrl);
   const tx = (key, vars) => hostText(lang, key, vars);
   const cloud = given || startCloud({ machine });
   const configSync = given ? null : startConfigSync({ cloud, onChanged: (names) => names.includes('projects') && syncRepos() });
@@ -435,7 +453,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
   };
 
   // ---- signed commands (src/hostactions.js, src/hostchat.js, src/hostgodmode.js, src/hostmemory.js) ----
-  const auth = createHostAuth({ host: machine, keysPath, noncesPath: paths.local('host-nonces.local.json'), log: console.error });
+  const auth = createHostAuth({ host: machine, keysPath, noncesPath: paths.local('host-nonces.local.json'), sites, log: console.error });
   const handlers = {
     ...createHostActions(actionDeps({ cloud, repos, puts, configSync, after: heartbeat, env: hostEnv })),
     ...(chat ? chat.handlers : {}),
@@ -455,14 +473,32 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
         client: cloud.client,
         host: machine,
         keysPath,
-        confirm: ({ code, label }) => confirmPairing({ dialog, app, platform: targetPlatform, lang, machine, code, label }),
+        rpId: sites[0].rpId,
+        confirm: ({ code, label, qr }) => confirmPairing({ dialog, app, platform: targetPlatform, lang, machine, code, label, qr }),
         onPaired: () => {
           followSetup();
           syncRepos();
         },
+        onScanned: () => pairWindow.close(),
+        onClosed: () => {
+          pairWindow.close();
+          refreshTray();
+        },
+        // Not showErrorBox: that would freeze the whole HUD until it is read.
+        onLeaked: () => dialog.showMessageBox({ type: 'warning', title: tx('leakedTitle'), message: tx('leakedMessage') }).catch(() => {}),
         log: console.error,
       })
     : null;
+  const pairWindow = createPairWindow({
+    BrowserWindow,
+    text: pairWindowText(lang, machine),
+    nextQr: () => {
+      const secret = pairing.newSecret();
+      return secret ? encodeQr(pairLink({ site: sites[0].url, host: machine, secret })) : null;
+    },
+    onNoCamera: () => openCodePairing(),
+    onUserClose: () => pairing.close(),
+  });
   let pairingOffered = false;
 
   function focusHostApp() {
@@ -471,9 +507,21 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
     }
   }
 
+  /** The QR code on this screen. @returns {boolean} false when nobody is logged in to the cloud */
   function openPairing() {
-    if (!pairing || !cloud.status().loggedIn) return;
-    pairing.open();
+    if (!pairing || !cloud.status().loggedIn) return false;
+    pairing.open('qr');
+    refreshTray();
+    focusHostApp();
+    // A phone app address too long for a QR code: the 6 digits still work.
+    if (!pairWindow.show()) openCodePairing();
+    return true;
+  }
+
+  /** The way without a camera: type this computer's name, compare 6 digits. */
+  function openCodePairing() {
+    pairWindow.close();
+    pairing.open('code');
     refreshTray();
     focusHostApp();
     dialog
@@ -565,7 +613,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
         { type: 'separator' },
         ...(state === 'login' ? [{ label: tx('login'), click: () => login() }] : []),
         ...(pairing && cloud.status().loggedIn ? [{ label: pairOpen ? tx('pairOpen') : tx('pair'), enabled: !pairOpen, click: () => openPairing() }] : []),
-        ...(pairOpen ? [{ label: tx('pairCancel'), click: () => (pairing.close(), refreshTray()) }] : []),
+        ...(pairOpen ? [{ label: tx('pairCancel'), click: () => pairing.close() }] : []),
         { label: tx('forget'), enabled: hasPairedPhone(keysPath), click: () => forgetPhones().catch((err) => console.error('[hostmain] forget failed:', err.message)) },
         ...(readDefault(defaultFile) === machine ? [] : [{ label: tx('makeDefault'), click: () => setDefault() }]),
         { type: 'separator' },
@@ -635,7 +683,7 @@ function startHost({ electron, machine, makeDefault = false, cloud: given = null
     app.quit();
   }
 
-  return { stop, setDefault };
+  return { stop, setDefault, pair: openPairing };
 }
 
 /** The HUD's host switch (src/hostswitch.js) wired to this process. */
@@ -654,6 +702,31 @@ function hudSwitch({ electron, machine, hud, platform = process.platform }) {
 // Set by boot() in a HUD launch; null in a headless host.
 let hudControl = null;
 
+/** Brings the running HUD to the front, whatever state its windows are in. */
+function showWindows(windows) {
+  for (const w of windows) {
+    if (w.isDestroyed()) continue;
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+  }
+}
+
+/** Opens a HUD next to a headless host, once: a HUD still running is left alone. */
+function hudOpener({ spawnImpl, execPath = process.execPath, argv = process.argv, dev = Boolean(process.defaultApp) }) {
+  let child = null;
+  return () => {
+    if (child && child.exitCode === null && child.signalCode === null) return false;
+    child = spawnImpl(execPath, [...(dev ? argv.slice(1, 2) : []), BESIDE_FLAG], { detached: true, stdio: 'ignore' });
+    child.on('error', (err) => {
+      console.error('[hostmain] opening the HUD failed:', err.message);
+      child = null;
+    });
+    child.unref();
+    return true;
+  };
+}
+
 /** The running HUD's host switch, for src/hostmodeipc.js. Null outside the HUD. */
 const hostControl = () => hudControl;
 
@@ -663,7 +736,7 @@ const hostControl = () => hudControl;
  *   hud() = the running HUD's cloud, for a switch into host mode
  * @returns {'host'|'quit'|'hud'}
  */
-function boot({ argv, hud, electron: injectedElectron, hostname, platform: injectedPlatform, startHost: startHostImpl } = {}) {
+function boot({ argv, hud, electron: injectedElectron, hostname, platform: injectedPlatform, startHost: startHostImpl, spawnHud } = {}) {
   const electron = injectedElectron || require('electron');
   const { app } = electron;
   const targetPlatform = resolvePlatform(injectedPlatform);
@@ -671,10 +744,10 @@ function boot({ argv, hud, electron: injectedElectron, hostname, platform: injec
   const { machineName } = require('./missionledgersync');
   const args = parseHostArgs(argv);
   const gotLock = app.requestSingleInstanceLock();
-  const decision = decideBoot({ host: args.host, gotLock, watchdog: isWatchdogLaunch(argv) });
+  const decision = decideBoot({ host: args.host, gotLock, beside: runsBeside(argv) });
   if (decision === 'quit') {
-    // The lock holder switches into host mode (second-instance below), or
-    // already runs (a watchdog launch).
+    // The lock holder answers (second-instance below): it comes to the front or
+    // switches into host mode.
     app.quit();
     return decision;
   }
@@ -685,9 +758,29 @@ function boot({ argv, hud, electron: injectedElectron, hostname, platform: injec
   if (decision === 'hud') hudControl = control;
   const mode = () => (host || control.isOn() ? 'host' : decision);
 
-  if (gotLock) {
+  // A HUD beside a headless host takes the lock over once that host stops, or the
+  // next launch would start a second HUD next to it.
+  if (!gotLock && decision === 'hud' && Array.isArray(argv) && argv.includes(BESIDE_FLAG)) {
+    const retry = setInterval(() => {
+      if (app.requestSingleInstanceLock()) clearInterval(retry);
+    }, LOCK_RETRY_MS);
+    if (typeof retry.unref === 'function') retry.unref();
+  }
+  // Electron tells only the lock holder about a second launch.
+  if (gotLock || decision === 'hud') {
+    const openHud = hudOpener({ spawnImpl: spawnHud || require('child_process').spawn });
+    // Closing takes a moment. A launch in that moment gets a fresh start after it.
+    let leaving = false;
+    let again = false;
+    app.on('before-quit', () => (leaving = true));
     app.on('second-instance', (_event, commandLine) => {
-      const what = decideSecondInstance({ mode: mode(), argv: commandLine });
+      const what = decideSecondInstance({ mode: mode(), headless: decision === 'host', argv: commandLine });
+      if (what === 'open-hud') openHud();
+      if (what === 'show' && !leaving) showWindows(electron.BrowserWindow.getAllWindows());
+      if (what === 'show' && leaving && !again) {
+        again = true;
+        app.relaunch();
+      }
       if (what === 'make-default') {
         // A headless host still starting has host === null: wait for it, never
         // reach the HUD switch (main.js returned early, its hud() would throw).
@@ -717,4 +810,4 @@ function boot({ argv, hud, electron: injectedElectron, hostname, platform: injec
   return decision;
 }
 
-module.exports = { WATCHDOG_FLAG, isWatchdogLaunch, boot, startHost, hostControl, jobEnv, parseHostArgs, decideBoot, decideSecondInstance, trayLabel, skillNames, commandVerifier, actionDeps };
+module.exports = { WATCHDOG_FLAG, isWatchdogLaunch, boot, startHost, hostControl, jobEnv, parseHostArgs, decideBoot, decideSecondInstance, hudOpener, trayLabel, skillNames, commandVerifier, actionDeps };

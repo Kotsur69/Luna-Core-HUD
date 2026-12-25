@@ -17,6 +17,11 @@
 //   host    adds its own random hostNonce once it has seen the commitment
 //   reveal  the phone sends phoneNonce; the host checks it against the commit
 //   code    both show pairingCode(sha256(canonicalPairing)), 6 digits
+//
+// Pairing by QR code: the host shows pairLink({site, host, secret}) on its own
+// screen. The secret never crosses the cloud, so an HMAC over canonicalProof
+// proves the offer comes from the phone that saw that screen, and the host's
+// answer (purpose `paired`) proves to the phone that this host took it.
 // ============================================================================
 
 'use strict';
@@ -87,6 +92,47 @@ function canonicalPairing(req) {
   return canonicalJson({ host, credentialId, publicKey, hostNonce, phoneNonce });
 }
 
+/** What an HMAC of the QR secret stands for: one can never pass as the other. */
+const PROOF_PURPOSE = Object.freeze({ offer: 'lunacore-pair-v1', paired: 'lunacore-paired-v1' });
+
+/** The bytes a QR proof covers: the whole offer, bound to this host and the phone's domain. */
+function canonicalProof(purpose, req) {
+  if (!Object.values(PROOF_PURPOSE).includes(purpose)) throw new TypeError('canonicalProof: unknown purpose');
+  const { host, rpId, credentialId, publicKey, label } = req || {};
+  return canonicalJson({ purpose, host, rpId, credentialId, publicKey, label });
+}
+
+/**
+ * PBKDF2 rounds behind the digits of a QR pairing. The digits only matter when
+ * someone photographed the code: that person knows the secret and could search
+ * for a key with the same digits. A slow hash makes the search take longer
+ * than the code lives; one round per pairing costs the phone a blink.
+ */
+const PROOF_CODE_ROUNDS = 600000;
+const PROOF_CODE_SALT = 'lunacore-pair-digits-v1';
+
+/** #pair/<host>/<secret>: hostauth.js MACHINE_RE and 16 random bytes in base64url. */
+const PAIR_HASH_RE = /^#pair\/([A-Za-z0-9-]{1,63})\/([A-Za-z0-9_-]{22})$/;
+
+/** The link in the host's QR code. The secret sits in the fragment, which no server ever sees. */
+function pairLink({ site, host, secret }) {
+  const hash = `#pair/${host}/${secret}`;
+  if (!PAIR_HASH_RE.test(hash)) throw new TypeError('pairLink: bad host or secret');
+  return `${String(site).replace(/\/+$/, '')}/${hash}`;
+}
+
+/** A scanned text or a page address -> {origin, host, secret}, or null when it is no pairing link. */
+function parsePairLink(text) {
+  let url;
+  try {
+    url = new URL(String(text));
+  } catch {
+    return null;
+  }
+  const m = url.hash.match(PAIR_HASH_RE);
+  return m ? { origin: url.origin, host: m[1], secret: m[2] } : null;
+}
+
 /** sha256(canonicalPairing) bytes -> "042917": the first 4 bytes, big-endian, mod 10^6. */
 function pairingCode(digest) {
   const b = digest;
@@ -101,6 +147,12 @@ module.exports = {
   canonicalGrant,
   canonicalCommit,
   canonicalPairing,
+  canonicalProof,
+  PROOF_PURPOSE,
+  PROOF_CODE_ROUNDS,
+  PROOF_CODE_SALT,
+  pairLink,
+  parsePairLink,
   pairingCode,
   GRANT_TTL_MAX_MS,
   COMMAND_TTL_MAX_MS,

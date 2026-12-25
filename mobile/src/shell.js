@@ -74,6 +74,7 @@ const TOAST_MS = 3500;
 /** The page named by the URL hash ('chat' for #chat/<host>/<id>), or the to-do list. */
 export function pageFromHash(hash = location.hash) {
   if (chatRoute(hash)) return 'chat';
+  if (hash.startsWith('#pair/')) return 'pair'; // a scanned pairing link (pairlink.js)
   const id = hash.replace(/^#/, '');
   return NAV.some((n) => n.ready && n.id === id) ? id : 'todos';
 }

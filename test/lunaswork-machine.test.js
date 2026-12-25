@@ -199,9 +199,8 @@ test('watchdogTaskXml: logon + 5-minute trigger, the launch command with the wat
 test('a watchdog launch quits while LunaCore runs, and starts the HUD when it does not', () => {
   assert.equal(isWatchdogLaunch(['LunaCore.exe', WATCHDOG_FLAG]), true);
   assert.equal(isWatchdogLaunch(['LunaCore.exe']), false);
-  assert.equal(decideBoot({ host: false, gotLock: false, watchdog: true }), 'quit');
-  assert.equal(decideBoot({ host: false, gotLock: true, watchdog: true }), 'hud');
-  assert.equal(decideBoot({ host: false, gotLock: false }), 'hud', 'a plain second launch behaves as before');
+  assert.equal(decideBoot({ host: false, gotLock: false }), 'quit');
+  assert.equal(decideBoot({ host: false, gotLock: true }), 'hud');
 });
 
 test('the run starts: the watchdog task is installed; the run ends: it is removed', async () => {

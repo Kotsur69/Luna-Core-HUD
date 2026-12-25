@@ -26,6 +26,7 @@ const { createHostPairing, commitmentOf, pairingCodeFor, readPairedKeys, hasPair
 
 const HOST = 'KT-PC-LLM';
 const NOW = Date.UTC(2026, 9, 21, 12);
+const RP_ID = 'phone.example';
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
 
@@ -43,7 +44,7 @@ function fakeClient(table = []) {
     const q = { op: 'select', patch: null, returning: false, filters: [] };
     const match = (r) => q.filters.every((f) => f(r));
     const run = () => {
-      const hits = table.filter(match);
+      const hits = table.filter(match).sort(q.order || (() => 0)).slice(0, q.limit);
       if (q.op === 'update') {
         hits.forEach((r) => Object.assign(r, q.patch));
         return { data: q.returning ? hits.map((r) => ({ id: r.id })) : null, error: null };
@@ -72,8 +73,14 @@ function fakeClient(table = []) {
         q.filters.push((r) => r[c] > v);
         return api;
       },
-      order: () => api,
-      limit: () => api,
+      order(c, { ascending }) {
+        q.order = (a, b) => (ascending ? 1 : -1) * (Date.parse(a[c]) - Date.parse(b[c]));
+        return api;
+      },
+      limit(n) {
+        q.limit = n;
+        return api;
+      },
       then: (res, rej) => Promise.resolve().then(run).then(res, rej),
     };
     return api;
@@ -103,7 +110,7 @@ function makePhone(over = {}) {
   return { privateKey, credentialId, pub, phoneNonce, row };
 }
 
-function setup({ confirm = async () => true, rows = [], clock = () => NOW } = {}) {
+function setup({ confirm = async () => true, rows = [], clock = () => NOW, hooks = {} } = {}) {
   const client = fakeClient(rows);
   const prompts = [];
   let paired = 0;
@@ -120,6 +127,8 @@ function setup({ confirm = async () => true, rows = [], clock = () => NOW } = {}
     setTimer: () => 0,
     clearTimer: () => {},
     log: () => {},
+    rpId: RP_ID,
+    ...hooks,
   });
   return { client, prompts, p, paired: () => paired };
 }
@@ -382,4 +391,181 @@ test('forget all phones empties the file and invalidates live grants', async () 
   assert.equal(hasPairedPhone(keysPath), false);
   assert.deepEqual(auth.verifyCommand(sign()), { ok: false, reason: REASONS.GRANT_NO_PAIRED_KEYS });
   assert.deepEqual(auth.verifyGrant(envelope), { ok: false, reason: REASONS.GRANT_NO_PAIRED_KEYS });
+});
+
+// ---- by QR code ---------------------------------------------------------------
+
+const { proofOf, proofCode, SECRET_TTL_MS } = pairing;
+const offerOf = (row) => ({ host: HOST, rpId: RP_ID, credentialId: row.credential_id, publicKey: row.public_key, label: row.label });
+
+/** A phone that scanned `secret`: its row carries the proof instead of a commitment. */
+function scanned(secret, over = {}) {
+  const phone = makePhone(over);
+  phone.row.commitment = proofOf(secret, canon.PROOF_PURPOSE.offer, offerOf(phone.row));
+  return phone;
+}
+
+test('qr: a proven offer needs one Confirm, and the phone gets the host\'s proof', async () => {
+  const seen = [];
+  const env = setup({ hooks: { onScanned: () => seen.push('scanned'), onClosed: () => seen.push('closed') } });
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  assert.match(secret, /^[A-Za-z0-9_-]{22}$/);
+  const phone = scanned(secret);
+  env.client.table.push(phone.row);
+  await env.p.read();
+  assert.deepEqual(env.prompts, [{ code: await proofCode(offerOf(phone.row)), label: phone.row.label, qr: true }]);
+  assert.equal(readPairedKeys(keysPath)[0].credentialId, phone.row.credential_id);
+  assert.equal(phone.row.status, 'confirmed');
+  assert.equal(phone.row.host_nonce, proofOf(secret, canon.PROOF_PURPOSE.paired, offerOf(phone.row)));
+  assert.notEqual(phone.row.host_nonce, phone.row.commitment, 'the answer cannot be copied from the offer');
+  assert.deepEqual(seen, ['scanned', 'closed']);
+  assert.equal(env.p.isOpen(), false);
+});
+
+test('qr: an offer without the secret never reaches a dialog', async () => {
+  const env = setup();
+  env.p.open('qr');
+  env.p.newSecret();
+  const plain = makePhone(); // a stolen cloud session using the 6-digit way
+  const guessed = scanned(b64u(crypto.randomBytes(16)));
+  env.client.table.push(plain.row, guessed.row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 0);
+  assert.equal(plain.row.status, 'rejected');
+  assert.equal(guessed.row.status, 'rejected');
+  assert.equal(hasPairedPhone(keysPath), false);
+  assert.equal(env.p.isOpen(), true, 'noise does not cancel the pairing');
+});
+
+test('qr: a proof covers the key, the label and the phone\'s domain', async () => {
+  const env = setup();
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  const otherKey = makePhone().row.public_key;
+  const swapped = scanned(secret);
+  swapped.row.public_key = otherKey;
+  const relabelled = scanned(secret);
+  relabelled.row.label = 'Tablet';
+  const elsewhere = makePhone();
+  elsewhere.row.commitment = proofOf(secret, canon.PROOF_PURPOSE.offer, { ...offerOf(elsewhere.row), rpId: 'evil.example' });
+  env.client.table.push(swapped.row, relabelled.row, elsewhere.row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 0);
+  assert.equal(hasPairedPhone(keysPath), false);
+});
+
+test('qr: a code works once, runs out, and only the last two are alive', async () => {
+  let at = NOW;
+  const env = setup({ clock: () => at, confirm: async () => false });
+  env.p.open('qr');
+  const [first, second, third] = [env.p.newSecret(), env.p.newSecret(), env.p.newSecret()];
+  const stale = scanned(first);
+  env.client.table.push(stale.row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 0, 'the oldest code was dropped');
+  at += SECRET_TTL_MS + 1;
+  const late = scanned(third, { created_at: new Date(at).toISOString() });
+  env.client.table.push(late.row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 0, 'expired');
+  const used = env.p.newSecret();
+  env.client.table.push(scanned(used, { created_at: new Date(at).toISOString() }).row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 1);
+  assert.equal(env.p.isOpen(), false, 'Reject ends the pairing');
+  env.p.open('qr');
+  env.client.table.push(scanned(used, { created_at: new Date(at).toISOString() }).row);
+  await env.p.read();
+  assert.equal(env.prompts.length, 1, 'a spent code proves nothing');
+  assert.ok(second);
+});
+
+test('qr: two phones with the same code are both refused', async () => {
+  let env = null;
+  let twin = null;
+  let leaked = 0;
+  const confirm = async () => {
+    env.client.table.push(twin.row); // the second proof lands while the dialog is up
+    return true;
+  };
+  env = setup({ confirm, hooks: { onLeaked: () => leaked++ } });
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  const phone = scanned(secret);
+  twin = scanned(secret);
+  env.client.table.push(phone.row);
+  await env.p.read();
+  assert.equal(hasPairedPhone(keysPath), false);
+  assert.equal(phone.row.status, 'rejected');
+  assert.equal(twin.row.status, 'rejected');
+  assert.equal(leaked, 1);
+});
+
+// The person who photographed the screen gets in first, then hides the real phone's offer.
+const hiding = {
+  'the dialog is answered after the code ran out': (env, tick) => tick(SECRET_TTL_MS + 1000),
+  'junk rows push it out of the oldest ten': (env) => env.client.table.splice(1, 0, ...Array.from({ length: 30 }, () => makePhone().row)),
+  'its status is changed': (env, tick, twin) => (twin.row.status = 'rejected'),
+};
+for (const [how, hide] of Object.entries(hiding)) {
+  test(`qr: the second phone is still found when ${how}`, async () => {
+    let at = NOW;
+    let env = null;
+    let twin = null;
+    const confirm = async () => {
+      env.client.table.push(twin.row);
+      hide(env, (ms) => (at += ms), twin);
+      return true;
+    };
+    env = setup({ confirm, clock: () => at });
+    env.p.open('qr');
+    const secret = env.p.newSecret();
+    const thief = scanned(secret);
+    twin = scanned(secret);
+    env.client.table.push(thief.row);
+    await env.p.read();
+    assert.equal(hasPairedPhone(keysPath), false);
+    assert.equal(thief.row.status, 'rejected');
+  });
+}
+
+test('qr: a flood of junk never closes the window; the real phone still gets in', async () => {
+  const env = setup();
+  env.p.open('qr');
+  const secret = env.p.newSecret();
+  env.client.table.push(...Array.from({ length: 40 }, () => makePhone().row), scanned(secret).row);
+  for (let i = 0; i < 6; i++) await env.p.read();
+  assert.equal(env.prompts.length, 1);
+  assert.equal(hasPairedPhone(keysPath), true);
+});
+
+for (const mode of ['qr', 'code']) {
+  test(`${mode}: Confirm after the pairing was closed stores nothing`, async () => {
+    let env = null;
+    env = setup({
+      confirm: async () => {
+        env.p.close();
+        return true;
+      },
+    });
+    env.p.open(mode);
+    const phone = mode === 'qr' ? scanned(env.p.newSecret()) : makePhone();
+    env.client.table.push(phone.row);
+    await env.p.read();
+    if (mode === 'code') {
+      phone.row.phone_nonce = phone.phoneNonce;
+      await env.p.read();
+    }
+    assert.equal(env.prompts.length, 1);
+    assert.equal(hasPairedPhone(keysPath), false);
+    assert.equal(phone.row.status, 'rejected');
+  });
+}
+
+test('newSecret: only while a QR window is open', () => {
+  const env = setup();
+  assert.equal(env.p.newSecret(), null);
+  env.p.open('code');
+  assert.equal(env.p.newSecret(), null);
 });

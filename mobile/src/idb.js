@@ -46,4 +46,13 @@ async function run(mode, fn) {
 export const get = (key) => run('readonly', (s) => s.get(key));
 export const put = (key, value) => run('readwrite', (s) => s.put(value, key));
 export const clear = () => run('readwrite', (s) => s.clear());
+/** Everything goes except the keys starting with `prefix`. */
+export async function clearExcept(prefix) {
+  const keys = await run('readonly', (s) => s.getAllKeys());
+  await run('readwrite', (s) => {
+    let last = s.count();
+    for (const k of keys) if (!(typeof k === 'string' && k.startsWith(prefix))) last = s.delete(k);
+    return last;
+  });
+}
 export const del = (key) => run('readwrite', (s) => s.delete(key));

@@ -10,7 +10,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseHostArgs, decideBoot, decideSecondInstance, trayLabel, skillNames, commandVerifier, jobEnv, boot } = require('../src/hostmain.js');
+const { parseHostArgs, decideBoot, decideSecondInstance, hudOpener, trayLabel, skillNames, commandVerifier, jobEnv, boot } = require('../src/hostmain.js');
 
 const EXE = ['C:\\LunaCore\\LunaCore.exe'];
 
@@ -25,20 +25,89 @@ test('parseHostArgs: --host and --make-default, exact flags only', () => {
   assert.deepEqual(parseHostArgs([42, '--host']), { host: true, makeDefault: false });
 });
 
-test('decideBoot: a host takes the lock or hands over; the HUD always runs', () => {
+test('decideBoot: only the lock holder runs; a second HUD would drive the same runs and files', () => {
   assert.equal(decideBoot({ host: true, gotLock: true }), 'host');
   assert.equal(decideBoot({ host: true, gotLock: false }), 'quit', 'the running app switches instead');
   assert.equal(decideBoot({ host: false, gotLock: true }), 'hud');
-  assert.equal(decideBoot({ host: false, gotLock: false }), 'hud', 'a second plain launch behaves as before');
+  assert.equal(decideBoot({ host: false, gotLock: false }), 'quit', 'the running HUD comes to the front instead');
+  assert.equal(decideBoot({ host: false, gotLock: false, beside: true }), 'hud', 'a probe, or a HUD beside a headless host');
+  assert.equal(decideBoot({ host: true, gotLock: false, beside: true }), 'quit');
 });
 
 test('decideSecondInstance: --host switches a running HUD into host mode', () => {
   assert.equal(decideSecondInstance({ mode: 'hud', argv: [...EXE, '--host'] }), 'switch');
   assert.equal(decideSecondInstance({ mode: 'hud', argv: [...EXE, '--host', '--make-default'] }), 'switch');
-  assert.equal(decideSecondInstance({ mode: 'hud', argv: [...EXE] }), 'ignore');
+  assert.equal(decideSecondInstance({ mode: 'hud', argv: [...EXE] }), 'show', 'a plain launch brings the HUD to the front');
   assert.equal(decideSecondInstance({ mode: 'host', argv: [...EXE, '--host'] }), 'ignore', 'already a host');
   assert.equal(decideSecondInstance({ mode: 'host', argv: [...EXE, '--host', '--make-default'] }), 'make-default');
-  assert.equal(decideSecondInstance({ mode: 'host', argv: [...EXE] }), 'ignore');
+  assert.equal(decideSecondInstance({ mode: 'host', argv: [...EXE] }), 'show', 'a HUD in host mode has windows');
+  assert.equal(decideSecondInstance({ mode: 'host', headless: true, argv: [...EXE] }), 'open-hud');
+  for (const flag of ['--lunaswork-watchdog', '--luna-probe', '--beside-host']) {
+    for (const headless of [true, false]) assert.equal(decideSecondInstance({ mode: 'hud', headless, argv: [...EXE, flag] }), 'ignore', flag);
+  }
+});
+
+/** boot() as a HUD with the lock; returns what a second launch does to it. */
+function runningHud({ argv = EXE, windows = [] } = {}) {
+  const on = {};
+  const calls = [];
+  const app = {
+    requestSingleInstanceLock: () => true,
+    on: (name, fn) => (on[name] = fn),
+    whenReady: () => new Promise(() => {}),
+    quit: () => calls.push('quit'),
+    relaunch: () => calls.push('relaunch'),
+  };
+  const spawnHud = (exe, args) => {
+    calls.push(['spawn', args]);
+    return { exitCode: null, signalCode: null, on: () => {}, unref: () => {} };
+  };
+  const decision = boot({ argv, hud: () => ({}), electron: { app, BrowserWindow: { getAllWindows: () => windows } }, hostname: 'PC-1', platform: 'win32', startHost: () => ({}), spawnHud });
+  return { decision, on, calls, second: (args = []) => on['second-instance']({}, [...EXE, ...args]) };
+}
+
+test('a second plain launch restores and shows the running HUD', () => {
+  const seen = [];
+  const win = { isDestroyed: () => false, isMinimized: () => true, restore: () => seen.push('restore'), show: () => seen.push('show'), focus: () => seen.push('focus') };
+  const hud = runningHud({ windows: [{ isDestroyed: () => true }, win] });
+  assert.equal(hud.decision, 'hud');
+  hud.second();
+  assert.deepEqual(seen, ['restore', 'show', 'focus']);
+  hud.second(['--lunaswork-watchdog']);
+  hud.second(['--luna-probe']);
+  assert.equal(seen.length, 3, 'the watchdog and a probe never steal the focus');
+  assert.deepEqual(hud.calls, []);
+});
+
+test('a launch while LunaCore is closing starts it again, once; one while it is still opening does not', () => {
+  const hud = runningHud();
+  hud.second();
+  assert.deepEqual(hud.calls, [], 'no window yet: it is on its way');
+  hud.on['before-quit']();
+  hud.second();
+  hud.second();
+  assert.deepEqual(hud.calls, ['relaunch']);
+});
+
+test('a headless host opens one HUD beside itself', () => {
+  const host = runningHud({ argv: [...EXE, '--host'] });
+  assert.equal(host.decision, 'host');
+  host.second();
+  host.second();
+  assert.equal(host.calls.length, 1, 'the HUD it opened is still running');
+  assert.equal(host.calls[0][0], 'spawn');
+  assert.equal(host.calls[0][1].at(-1), '--beside-host');
+});
+
+test('hudOpener: a dev run passes the app folder, and a closed HUD can be opened again', () => {
+  const spawned = [];
+  const child = { exitCode: null, signalCode: null, on: () => {}, unref: () => {} };
+  const open = hudOpener({ spawnImpl: (exe, args) => (spawned.push([exe, ...args]), child), execPath: 'electron', argv: ['electron', '.', '--host'], dev: true });
+  assert.equal(open(), true);
+  assert.equal(open(), false);
+  child.exitCode = 0;
+  assert.equal(open(), true);
+  assert.deepEqual(spawned, [['electron', '.', '--beside-host'], ['electron', '.', '--beside-host']]);
 });
 
 test('trayLabel names the machine and the default flag', () => {

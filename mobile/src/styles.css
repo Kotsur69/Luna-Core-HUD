@@ -906,3 +906,29 @@ textarea.field { resize: vertical; min-height: 4.5rem; line-height: 1.4; }
 .sheet-actions { display: flex; gap: var(--space-2); }
 .sheet-actions .btn { flex: 1; }
 @keyframes sheet-in { from { transform: translateY(24px); opacity: 0; } }
+
+/* --- pairing (views/pair.js): one card that walks through scan, key, confirm --- */
+.pair-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding: var(--space-5) var(--space-4); }
+.pair-stage > p { margin: 0; }
+.pair-title { margin: 0; font: 600 22px/1.25 var(--font-display); overflow-wrap: anywhere; }
+.pair-steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.pair-steps li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-3); line-height: 1.45; }
+.pair-steps li::before {
+  content: counter(step); display: grid; place-items: center; width: 28px; height: 28px;
+  border: 1px solid var(--edge-glow); border-radius: 50%;
+  font: 600 14px var(--font-display); color: var(--neon-magenta);
+}
+.pair-go { min-height: 52px; font-size: 17px; text-decoration: none; }
+.pair-go svg { width: 22px; height: 22px; }
+.pair-view { position: relative; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--edge-glow); border-radius: var(--radius-lg); background: #000; }
+.pair-video { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* The frame is a hint, not a limit: the whole square is searched. */
+.pair-frame { position: absolute; inset: 16%; border: 2px solid var(--neon-cyan); border-radius: var(--radius-lg); box-shadow: 0 0 0 100vmax var(--scrim); pointer-events: none; }
+.pair-wait { display: flex; align-items: center; gap: var(--space-3); font-size: 17px; }
+.pair-digits { font: 600 40px/1.1 var(--font-display); letter-spacing: 3px; color: var(--neon-cyan); }
+.pair-ok { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--good); color: var(--bg); }
+.pair-ok svg { width: 32px; height: 32px; stroke-width: 3; }
+.pair-code > summary { color: var(--text-dim); }
+.pair-code > summary::before { content: '\203A'; margin-right: var(--space-2); font-size: 18px; transition: transform var(--dur) var(--ease-out); }
+.pair-code[open] > summary::before { transform: rotate(90deg); }
+.pair-code[open] > summary { margin-bottom: var(--space-3); }

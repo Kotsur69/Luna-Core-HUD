@@ -51,8 +51,18 @@ const STRINGS = {
     pairDetail: '{label} chce sterowac tym komputerem ({machine}). Potwierdz tylko, jesli telefon pokazuje ten sam kod.',
     pairConfirm: 'Potwierdz',
     pairReject: 'Odrzuc',
+    qrTitle: 'Sparuj telefon',
+    qrLabel: 'Kod QR do sparowania telefonu',
+    qrStep1: 'Otworz LunaCore na telefonie.',
+    qrStep2: 'Menu -> Sparuj komputer -> Skanuj kod.',
+    qrStep3: 'Zatwierdz Face ID i kliknij Potwierdz tutaj.',
+    qrNoCamera: 'Nie masz aparatu? Uzyj 6 cyfr',
+    qrMessage: 'Czy Twoj telefon pokazuje {code}?',
+    qrDetail: '{label} zeskanowal kod QR i bedzie sterowac komputerem {machine}. Inne cyfry na telefonie oznaczaja, ze to czyjs inny telefon: kliknij Odrzuc.',
+    leakedTitle: 'LunaCore: parowanie przerwane',
+    leakedMessage: 'Dwa telefony uzyly tego samego kodu QR, wiec zaden nie zostal sparowany. Jesli to nie Ty, ktos mogl widziec ekran. Sprobuj ponownie z nowym kodem.',
     pairHintTitle: 'LunaCore: sparuj telefon',
-    pairHint: 'Na telefonie otworz menu -> Sparuj komputer i wpisz nazwe tego komputera: {machine}. Okno parowania jest otwarte przez 10 minut.',
+    pairHint: 'Na telefonie otworz menu -> Sparuj komputer -> Bez aparatu i wpisz nazwe tego komputera: {machine}. Okno parowania jest otwarte przez 10 minut.',
     forgetTitle: 'LunaCore: zapomnij telefony',
     forgetMessage: 'Usunac wszystkie sparowane telefony i ich sesje? Telefon trzeba bedzie sparowac od nowa.',
     forgetConfirm: 'Usun',
@@ -78,8 +88,18 @@ const STRINGS = {
     pairDetail: '{label} wants to control this computer ({machine}). Confirm only if the phone shows the same code.',
     pairConfirm: 'Confirm',
     pairReject: 'Reject',
+    qrTitle: 'Pair a phone',
+    qrLabel: 'QR code to pair a phone',
+    qrStep1: 'Open LunaCore on the phone.',
+    qrStep2: 'Menu -> Pair a host -> Scan the code.',
+    qrStep3: 'Approve with Face ID, then click Confirm here.',
+    qrNoCamera: 'No camera? Use 6 digits',
+    qrMessage: 'Does your phone show {code}?',
+    qrDetail: '{label} scanned the QR code and will control {machine}. Other digits on your phone mean this is someone else\'s: click Reject.',
+    leakedTitle: 'LunaCore: pairing stopped',
+    leakedMessage: 'Two phones used the same QR code, so neither was paired. If that was not you, someone may have seen the screen. Try again with a new code.',
     pairHintTitle: 'LunaCore: pair a phone',
-    pairHint: 'On the phone open menu -> Pair a host and enter this computer\'s name: {machine}. Pairing stays open for 10 minutes.',
+    pairHint: 'On the phone open menu -> Pair a host -> No camera and enter this computer\'s name: {machine}. Pairing stays open for 10 minutes.',
     forgetTitle: 'LunaCore: forget phones',
     forgetMessage: 'Remove every paired phone and its sessions? The phone has to be paired again.',
     forgetConfirm: 'Remove',
@@ -111,10 +131,11 @@ const spacedCode = (code) => `${code.slice(0, 3)} ${code.slice(3)}`;
  * The confirm dialog on this machine's screen. Resolves true only on Confirm.
  * On macOS (`darwin`), brings a dock-hidden headless host app to the foreground
  * before showing the alert, and omits Windows-only `noLink`.
- * @param {{dialog: object, lang: string, machine: string, code: string, label: string,
+ * `qr`: the phone proved it saw the QR code, so the digits are only a double check.
+ * @param {{dialog: object, lang: string, machine: string, code: string, label: string, qr?: boolean,
  *   app?: {focus?: Function}, platform?: string}} opts
  */
-async function confirmPairing({ dialog, lang, machine, code, label, app, platform = process.platform }) {
+async function confirmPairing({ dialog, lang, machine, code, label, qr = false, app, platform = process.platform }) {
   const targetPlatform = resolvePlatform(platform);
   if (targetPlatform === 'darwin' && app && typeof app.focus === 'function') {
     app.focus({ steal: true });
@@ -122,8 +143,8 @@ async function confirmPairing({ dialog, lang, machine, code, label, app, platfor
   const { response } = await dialog.showMessageBox({
     type: 'question',
     title: hostText(lang, 'pairTitle'),
-    message: hostText(lang, 'pairMessage', { code: spacedCode(code) }),
-    detail: hostText(lang, 'pairDetail', { label, machine }),
+    message: hostText(lang, qr ? 'qrMessage' : 'pairMessage', { code: spacedCode(code), label }),
+    detail: hostText(lang, qr ? 'qrDetail' : 'pairDetail', { label, machine, code: spacedCode(code) }),
     buttons: [hostText(lang, 'pairConfirm'), hostText(lang, 'pairReject')],
     defaultId: 1,
     cancelId: 1,
@@ -132,4 +153,10 @@ async function confirmPairing({ dialog, lang, machine, code, label, app, platfor
   return response === 0;
 }
 
-module.exports = { decideSetup, hostText, langOf, setupLine, spacedCode, confirmPairing, hostPlatformLabel, STRINGS };
+/** The QR window's strings (src/hostpairwindow.js). */
+function pairWindowText(lang, machine) {
+  const tx = (key) => hostText(lang, key);
+  return { lang, machine, title: tx('qrTitle'), qrLabel: tx('qrLabel'), steps: [tx('qrStep1'), tx('qrStep2'), tx('qrStep3')], noCamera: tx('qrNoCamera') };
+}
+
+module.exports = { pairWindowText, decideSetup, hostText, langOf, setupLine, spacedCode, confirmPairing, hostPlatformLabel, STRINGS };

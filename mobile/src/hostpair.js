@@ -12,6 +12,12 @@
 //   4. Mati compares the codes and confirms on the host; the row says
 //      confirmed / rejected
 //
+// By QR code (pairByCode, the normal way): the code on the host's screen holds
+// a one-time secret that never crosses the cloud. The offer's `commitment` is
+// an HMAC of it over the new key, so the host needs no digits compared; the
+// host's own HMAC in `host_nonce` proves that host took the key, whoever
+// wrote `confirmed` into the row.
+//
 // Only the credential id is kept on the phone (to ask for that passkey when
 // signing grants, hostkey.js); the private key never leaves the authenticator.
 // ============================================================================
@@ -25,6 +31,9 @@ const PASSKEY_TIMEOUT_MS = 60 * 1000;
 const POLL_MS = 2000;
 /** src/hostpairing.js WINDOW_MS: past this the host never answers. */
 const GIVE_UP_MS = 10 * 60 * 1000;
+/** By QR code the PC is right there: it answers fast or not at all. */
+const QR_POLL_MS = 1000;
+const QR_GIVE_UP_MS = 3 * 60 * 1000;
 const NONCE_RE = /^[A-Za-z0-9_-]{22,64}$/;
 /** hostauth.js MACHINE_RE. */
 export const HOST_RE = /^[A-Za-z0-9-]{1,63}$/;
@@ -42,12 +51,42 @@ function b64u(bytes) {
 const sha256 = async (text) => new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(text)));
 const randomB64u = (n) => b64u(crypto.getRandomValues(new Uint8Array(n)));
 
+function fromB64u(text) {
+  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+/** HMAC of a QR secret over an offer; src/hostpairing.js proofOf() is its twin. */
+export async function proofOf(secret, purpose, req) {
+  const key = await crypto.subtle.importKey('raw', fromB64u(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64u(await crypto.subtle.sign('HMAC', key, utf8(canon.canonicalProof(purpose, req))));
+}
+
+/** The digits the host shows for a QR pairing; slow on purpose (hostcanon.js PROOF_CODE_ROUNDS). */
+export async function proofCode(req) {
+  const key = await crypto.subtle.importKey('raw', utf8(canon.canonicalProof(canon.PROOF_PURPOSE.offer, req)), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: utf8(canon.PROOF_CODE_SALT), iterations: canon.PROOF_CODE_ROUNDS }, key, 256);
+  return canon.pairingCode(new Uint8Array(bits));
+}
+
+/** A scanned text -> {origin, host, secret} or null. */
+export const readPairLink = (text) => canon.parsePairLink(text);
+
+/** Takes a passkey no host stored off the phone again, where the browser can (Safari 26+). */
+function forgetPasskey(credentialId) {
+  const signal = globalThis.PublicKeyCredential && PublicKeyCredential.signalUnknownCredential;
+  if (typeof signal !== 'function') return;
+  Promise.resolve(signal.call(PublicKeyCredential, { rpId: location.hostname, credentialId })).catch(() => {});
+}
+
 /** Step 1: a new passkey for this host. Call from a user gesture (iOS). */
 async function createPasskey(host) {
+  // The day tells an old entry from the live one in the phone's password list.
+  const day = new Date().toISOString().slice(0, 10);
   const cred = await navigator.credentials.create({
     publicKey: {
       rp: { id: location.hostname, name: 'LunaCore' },
-      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `lunacore-${host}`, displayName: `LunaCore ${host}` },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `lunacore-${host} ${day}`, displayName: `LunaCore ${host} (${day})` },
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       pubKeyCredParams: [{ type: 'public-key', alg: ES256 }],
       authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
@@ -98,6 +137,38 @@ export async function pairWithHost({ cloud, host, label, onCode, isCancelled = (
       onCode(await codeFor({ host, credentialId, publicKey, hostNonce: row.host_nonce, phoneNonce }));
     }
   }
+  return 'timeout';
+}
+
+/**
+ * The whole pairing by QR code. Call from a tap: iOS makes a passkey only then.
+ * Resolves 'confirmed' | 'rejected' | 'timeout'.
+ * @param {{cloud: object, host: string, secret: string, label: string,
+ *   onCode: (code: string) => void, isCancelled?: () => boolean}} opts
+ */
+export async function pairByCode({ cloud, host, secret, label, onCode, isCancelled = () => false }) {
+  if (!HOST_RE.test(host)) throw new Error('pair-bad-host');
+  const { credentialId, publicKey } = await createPasskey(host);
+  const offer = { host, rpId: location.hostname, credentialId, publicKey, label };
+  const commitment = await proofOf(secret, canon.PROOF_PURPOSE.offer, offer);
+  const answer = await proofOf(secret, canon.PROOF_PURPOSE.paired, offer);
+  const id = await cloud.pairOffer({ host, label, credential_id: credentialId, public_key: publicKey, commitment });
+  onCode(await proofCode(offer));
+
+  const until = Date.now() + QR_GIVE_UP_MS;
+  while (Date.now() < until && !isCancelled()) {
+    await wait(QR_POLL_MS);
+    const row = await cloud.pairRead(id).catch(() => null);
+    if (!row || row.status === 'pending') continue;
+    if (row.status === 'confirmed' && row.host_nonce === answer) {
+      await idb.put(pairedKey(host), credentialId);
+      return 'confirmed';
+    }
+    // 'confirmed' without the host's proof was not written by that host.
+    forgetPasskey(credentialId);
+    return 'rejected';
+  }
+  // Not forgotten here: a late Confirm on the PC may still have stored it.
   return 'timeout';
 }
 
